@@ -95,6 +95,16 @@ export const SOTA_PIPELINE_MODELS: PipelineModelSpec[] = [
     summary: "Image-anchored and prompt-driven Veo 2.0 video generation via Gemini API."
   },
   {
+    id: "minimax-h3",
+    step: "video_gen",
+    provider: "infoelai",
+    label: "MiniMax H3 (24fps + Stereo Audio)",
+    category: "Omni Video + Audio",
+    sota: true,
+    recommended: true,
+    summary: "MiniMax H3 (Hailuo 3.0) 4-step turbo video + native 32kHz stereo audio from prompt or reference frame on infoelai."
+  },
+  {
     id: "wan2.2-animate-14b",
     step: "video_gen",
     provider: "infoelai",
