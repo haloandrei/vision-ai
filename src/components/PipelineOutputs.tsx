@@ -9,11 +9,13 @@ const stages: { id: PipelineStepId; label: string; outputs: Output[] }[] = [
   { id: "extract", label: "Extraction", outputs: [
     { label: "Silhouette", key: "maskFileId", kind: "video" },
     { label: "Pose", key: "poseFileId", kind: "video" },
+    { label: "Facial motion", key: "faceFileId", kind: "video" },
     { label: "Depth", key: "depthFileId", kind: "video" },
   ] },
   { id: "asset_prep", label: "References", outputs: [
     { label: "Avatar", key: "avatarFileId", kind: "image" },
     { label: "Background", key: "backgroundFileId", kind: "image" },
+    { label: "Source scene", key: "backgroundVideoFileId", kind: "video" },
   ] },
   { id: "video_gen", label: "Video replacement", outputs: [
     { label: "Replacement video", key: "generatedVideoFileId", kind: "video" },

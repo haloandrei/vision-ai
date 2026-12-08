@@ -117,6 +117,7 @@ export interface SessionUser {
   currentOrgId: string;
   role: OrgRole;
   organizations: SessionOrg[];
+  quotaAllowed?: boolean;
 }
 
 export interface ApiErrorBody {
@@ -181,6 +182,14 @@ export type PipelineStepStatus =
   | "ready"
   | "failed";
 
+export type VideoGenProvider = "infoelai" | "google_flow";
+
+export interface GoogleFlowConfigStatus {
+  configured: boolean;
+  source: "env" | "saved" | "none";
+  maskedKey?: string;
+}
+
 export interface PipelineModelSpec {
   id: string;
   step: PipelineStepId;
@@ -189,6 +198,7 @@ export interface PipelineModelSpec {
   sota: boolean;
   recommended?: boolean;
   summary: string;
+  provider?: VideoGenProvider;
 }
 
 export interface PipelineJobRecord {
@@ -198,7 +208,8 @@ export interface PipelineJobRecord {
   status: "queued" | "running" | "ready" | "failed";
   fileId?: string;
   assetRole?: "avatar" | "background";
-  provider?: "external";
+  provider?: "external" | "google_flow";
+  externalOperationName?: string;
   error?: string;
   createdAt: string;
   finishedAt?: string | null;
@@ -207,6 +218,7 @@ export interface PipelineJobRecord {
 export interface PipelineRun {
   id: string;
   organizationId: string;
+  ownerUserId?: string;
   title: string;
   campaignId?: string;
   projectId?: string;
@@ -217,10 +229,12 @@ export interface PipelineRun {
   importedMedia?: Record<string, { filename: string; mimeType: string; posterFileId?: string }>;
   artifacts: {
     poseFileId?: string;
+    faceFileId?: string;
     depthFileId?: string;
     maskFileId?: string;
     avatarFileId?: string;
     backgroundFileId?: string;
+    backgroundVideoFileId?: string;
     generatedVideoFileId?: string;
     lipSyncedVideoFileId?: string;
     finalVideoFileId?: string;

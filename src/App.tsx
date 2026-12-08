@@ -16,6 +16,7 @@ import {
   LogOut,
   Play,
   Plus,
+  RefreshCw,
   Search,
   Share2,
   ShieldCheck,
@@ -54,6 +55,7 @@ export function App() {
 
   // User & Org state
   const [session, setSession] = useState<SessionUser | null>(null);
+  const [authRequired, setAuthRequired] = useState(false);
   const [organizations, setOrganizations] = useState<(Organization & { role: OrgRole; isMember: boolean })[]>([]);
   const [currentOrg, setCurrentOrg] = useState<Organization | null>(null);
   const [members, setMembers] = useState<OrgMember[]>([]);
@@ -102,6 +104,7 @@ export function App() {
     try {
       const sessionRes = await api.getSession();
       setSession(sessionRes.user);
+      setAuthRequired(false);
 
       const orgsRes = await api.getOrganizations();
       setOrganizations(orgsRes);
@@ -126,9 +129,36 @@ export function App() {
       setContentRequests(requestsRes.data);
       setMediaProjects(projectsRes.data);
       setNotifications(notifsRes);
-    } catch (error) {
+    } catch (error: any) {
+      if (error?.status === 401) {
+        setSession(null);
+        setAuthRequired(true);
+        return;
+      }
       console.error("Failed to load initial data:", error);
     }
+  };
+
+  const handleLogout = async () => {
+    setShowProfileMenu(false);
+    try {
+      await api.logout();
+    } catch {
+      // Clear local session state regardless
+    }
+    setSession(null);
+    setAuthRequired(true);
+  };
+
+  const handleSwitchAccount = async () => {
+    setShowProfileMenu(false);
+    try {
+      await api.logout();
+    } catch {
+      // Proceed to Google account selector
+    }
+    const returnTo = `${window.location.pathname}${window.location.search}`;
+    window.location.assign(`/api/auth/login?returnTo=${encodeURIComponent(returnTo || "/")}`);
   };
 
   useEffect(() => {
@@ -335,6 +365,29 @@ export function App() {
     );
   };
 
+  if (authRequired) {
+    const returnTo = `${window.location.pathname}${window.location.search}` || "/";
+    return (
+      <div className="auth-gate-screen">
+        <div className="auth-gate-card">
+          <div className="auth-gate-logo">
+            <Film size={24} />
+          </div>
+          <h1>Vision AI</h1>
+          <p>Sign in with your Google / HaloAndrei account to access OAIFLow Drive, media projects, and the AI video replacement studio.</p>
+          <div className="auth-gate-actions">
+            <a className="btn-primary auth-gate-btn" href={`/api/auth/login?returnTo=${encodeURIComponent(returnTo)}`}>
+              Sign in / Choose Google Account
+            </a>
+            <a className="btn-secondary auth-gate-btn" href="https://haloandrei.com/login">
+              Sign in with Email on haloandrei.com
+            </a>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="vision-ai-app">
       {/* 1. Far Left Nav Bar (Dark Slate) */}
@@ -514,7 +567,7 @@ export function App() {
 
           <div className="header-right-group">
             {/* Active Org Selector */}
-            <div style={{ position: "relative" }}>
+            <div className="desktop-org-selector" style={{ position: "relative" }}>
               <button className="org-selector-btn" onClick={() => setShowOrgDropdown(!showOrgDropdown)}>
                 <ShieldCheck size={14} color="#6366F1" />
                 <span>{currentOrg?.name || "Select Org"}</span>
@@ -568,9 +621,9 @@ export function App() {
 
             {/* Quick Actions */}
             {canEdit && (
-              <button className="btn-primary" onClick={() => setShowNewProjectModal(true)}>
+              <button className="btn-primary header-new-project-btn" onClick={() => setShowNewProjectModal(true)}>
                 <Plus size={15} />
-                <span>New Project</span>
+                <span className="new-project-label">New Project</span>
               </button>
             )}
 
@@ -620,20 +673,54 @@ export function App() {
 
             {/* User Profile */}
             <div style={{ position: "relative" }}>
-              <button className="user-profile-btn" onClick={() => setShowProfileMenu(!showProfileMenu)}>
+              <button
+                type="button"
+                className="user-profile-btn"
+                aria-label="Account menu"
+                onClick={() => setShowProfileMenu(!showProfileMenu)}
+              >
                 <div className="user-avatar-circle">
                   {(session?.displayName || "U")[0].toUpperCase()}
                 </div>
-                <span className="user-display-name">{session?.displayName || "User"}</span>
+                <span className="user-display-name">{session?.displayName || "Account"}</span>
               </button>
 
               {showProfileMenu && (
                 <div className="profile-menu-dropdown">
                   <div className="profile-menu-header">
                     <strong style={{ fontSize: "13px", display: "block" }}>{session?.displayName}</strong>
-                    <span style={{ fontSize: "11px", color: "var(--slate-500)" }}>{session?.email}</span>
+                    <span style={{ fontSize: "11px", color: "var(--slate-500)", display: "block", wordBreak: "break-all" }}>
+                      {session?.email}
+                    </span>
+                    <span className={`quota-pill ${session?.quotaAllowed ? "allowed" : "restricted"}`}>
+                      {session?.quotaAllowed ? "Pipeline Quota Active" : "Viewer · No Pipeline Quota"}
+                    </span>
                   </div>
+
+                  {organizations.length > 0 && (
+                    <div className="mobile-org-menu-section">
+                      <span className="mobile-org-menu-label">Organization</span>
+                      {organizations.map((org) => (
+                        <button
+                          key={org.id}
+                          type="button"
+                          className="menu-item-btn"
+                          style={{ fontWeight: org.id === currentOrg?.id ? 700 : 500 }}
+                          onClick={() => {
+                            setShowProfileMenu(false);
+                            void handleSwitchOrg(org);
+                          }}
+                        >
+                          <ShieldCheck size={14} />
+                          <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis" }}>{org.name}</span>
+                          <span className={`org-badge-role ${org.role}`}>{org.role}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
                   <button
+                    type="button"
                     className="menu-item-btn"
                     onClick={() => {
                       setShowProfileMenu(false);
@@ -645,6 +732,7 @@ export function App() {
                   </button>
                   {isAdmin && (
                     <button
+                      type="button"
                       className="menu-item-btn"
                       onClick={() => {
                         setShowProfileMenu(false);
@@ -655,14 +743,24 @@ export function App() {
                       <span>Generate Invite Link</span>
                     </button>
                   )}
-                  <a
-                    href="https://haloandrei.com/login"
+                  <button
+                    type="button"
                     className="menu-item-btn"
-                    style={{ color: "#E11D48", borderTop: "1px solid var(--slate-100)", marginTop: "4px" }}
+                    style={{ borderTop: "1px solid var(--slate-100)", marginTop: "4px" }}
+                    onClick={() => void handleSwitchAccount()}
+                  >
+                    <RefreshCw size={14} />
+                    <span>Switch Account</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="menu-item-btn"
+                    style={{ color: "#E11D48" }}
+                    onClick={() => void handleLogout()}
                   >
                     <LogOut size={14} />
-                    <span>Sign Out / HaloAndrei SSO</span>
-                  </a>
+                    <span>Sign Out</span>
+                  </button>
                 </div>
               )}
             </div>
@@ -1218,6 +1316,8 @@ export function App() {
           <div className="workspace-container pipeline-container">
             <MediaPipelineStudio
               canEdit={canEdit}
+              quotaAllowed={session?.quotaAllowed ?? true}
+              userEmail={session?.email}
               initialCampaignId={initialQuery.get("campaignId") || undefined}
               initialProjectId={viewedProject?.id}
               initialProjectTitle={viewedProject?.title}
@@ -1385,6 +1485,50 @@ export function App() {
             </main>
           </div>
         )}
+
+        {/* Simplified Mobile Bottom Navigation */}
+        <nav className="mobile-bottom-nav" aria-label="Mobile navigation">
+          <button
+            type="button"
+            className={`mobile-nav-btn ${activeTab === "dashboard" ? "active" : ""}`}
+            onClick={() => setActiveTab("dashboard")}
+          >
+            <LayoutGrid size={18} />
+            <span>Home</span>
+          </button>
+          <button
+            type="button"
+            className={`mobile-nav-btn ${activeTab === "pipeline" ? "active" : ""}`}
+            onClick={() => setActiveTab("pipeline")}
+          >
+            <Sparkles size={18} />
+            <span>Pipeline</span>
+          </button>
+          <button
+            type="button"
+            className={`mobile-nav-btn ${activeTab === "projects" ? "active" : ""}`}
+            onClick={() => setActiveTab("projects")}
+          >
+            <Clapperboard size={18} />
+            <span>Projects</span>
+          </button>
+          <button
+            type="button"
+            className={`mobile-nav-btn ${activeTab === "requests" ? "active" : ""}`}
+            onClick={() => setActiveTab("requests")}
+          >
+            <Inbox size={18} />
+            <span>Requests</span>
+          </button>
+          <button
+            type="button"
+            className={`mobile-nav-btn ${activeTab === "team" ? "active" : ""}`}
+            onClick={() => setActiveTab("team")}
+          >
+            <Users size={18} />
+            <span>Team</span>
+          </button>
+        </nav>
       </div>
 
       {/* Video Preview Modal */}

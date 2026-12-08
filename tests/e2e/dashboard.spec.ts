@@ -67,15 +67,54 @@ test("project dashboard exposes each stage preview", async ({ page, request }) =
   const created = await request.post("/api/v1/pipeline/runs", { data: { projectId: id, title: "Preview run", sourceFileIds: ["source"] } });
   const { run } = await created.json();
   await request.patch(`/api/v1/pipeline/runs/${run.id}`, { data: { artifacts: {
-    maskFileId: "mask", avatarFileId: "avatar", backgroundFileId: "background", generatedVideoFileId: "replacement",
+    maskFileId: "mask", poseFileId: "pose", faceFileId: "face", avatarFileId: "avatar", backgroundFileId: "background",
+    backgroundVideoFileId: "scene", generatedVideoFileId: "replacement",
     audioFileId: "narration", lipSyncedVideoFileId: "synced", finalVideoFileId: "final",
   } } });
   await page.goto(`/?tab=projects&projectId=${id}`);
   await expect(page.getByRole("heading", { name: "Dashboard preview check" })).toBeVisible();
-  for (const label of ["Source video", "Silhouette", "Replacement video", "Lip-synced video", "Final video"]) {
+  for (const label of ["Source video", "Silhouette", "Pose", "Facial motion", "Source scene", "Replacement video", "Lip-synced video", "Final video"]) {
     await expect(page.locator(`video[aria-label="${label}"]`)).toHaveAttribute("controls", "");
   }
   await expect(page.locator('audio[aria-label="Narration"]')).toHaveAttribute("controls", "");
   await expect(page.getByRole("img", { name: "Avatar" })).toBeAttached();
   await expect(page.getByRole("img", { name: "Background" })).toBeAttached();
+});
+
+test("Step 3 toggles Google Flow / Veo API and mobile layout fits without overflow with working Sign Out", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.goto("/?tab=pipeline");
+
+  // Header must not overflow horizontally on 375px mobile viewport
+  const overflow = await page.locator(".top-header").evaluate((header) => {
+    return header.scrollWidth - header.clientWidth;
+  });
+  expect(overflow).toBeLessThanOrEqual(1);
+
+  // Mobile bottom nav is visible
+  const mobileNav = page.getByRole("navigation", { name: "Mobile navigation" });
+  await expect(mobileNav).toBeVisible();
+
+  // Navigate to Step 3 and toggle Google Flow / Veo API
+  await page.getByRole("button", { name: /03.*Video Generator/ }).click();
+  const googleToggle = page.getByRole("button", { name: /Google Flow \/ Veo API/ });
+  await expect(googleToggle).toBeVisible();
+  await googleToggle.click();
+  await expect(page.getByText("Google AI Studio / Gemini API Key")).toBeVisible();
+  await expect(page.getByRole("button", { name: /Generate with Google Flow \(Veo\)/ })).toBeVisible();
+
+  // Account menu button is visible inside mobile viewport and exposes Switch Account & Sign Out
+  const accountBtn = page.getByRole("button", { name: "Account menu" });
+  await expect(accountBtn).toBeVisible();
+  const box = await accountBtn.boundingBox();
+  expect(box).not.toBeNull();
+  expect(box!.x + box!.width).toBeLessThanOrEqual(375);
+
+  await accountBtn.click();
+  await expect(page.getByRole("button", { name: "Switch Account" })).toBeVisible();
+  const signOutBtn = page.getByRole("button", { name: "Sign Out" });
+  await expect(signOutBtn).toBeVisible();
+  await signOutBtn.click();
+
+  await expect(page.getByRole("link", { name: "Sign in / Choose Google Account" })).toBeVisible();
 });

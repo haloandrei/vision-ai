@@ -363,4 +363,194 @@ describe("OAIFLow Drive Media Library & 5-Step InfoelAI Pipeline", () => {
     expect(wanRes.body.run.steps.video_gen).toBe("ready");
     expect(wanRes.body.run.artifacts.generatedVideoFileId).toBeTruthy();
   });
+
+  it("enforces allowed quota for haloandrei@gmail.com and ioana.moldovan320@gmail.com, auto-recovers cross-user folder_not_found, and supports logout", async () => {
+    const prevBypass = process.env.DEV_BYPASS_AUTH;
+    const prevVerify = process.env.AUTH_VERIFY_URL;
+    const prevAdmin = process.env.ADMIN_EMAILS;
+    const prevQuota = process.env.ALLOWED_QUOTA_EMAILS;
+    const origFetch = globalThis.fetch;
+
+    process.env.DEV_BYPASS_AUTH = "false";
+    process.env.AUTH_VERIFY_URL = "https://identity.test/v1/me";
+    process.env.ADMIN_EMAILS = "haloandrei@gmail.com";
+    process.env.ALLOWED_QUOTA_EMAILS = "haloandrei@gmail.com,ioana.moldovan320@gmail.com";
+
+    let pipelineCalls = 0;
+    globalThis.fetch = async (url, init) => {
+      const target = String(url);
+      const cookieHeader = new Headers(init?.headers).get("cookie") ?? "";
+      const authHeader = new Headers(init?.headers).get("authorization") ?? "";
+
+      if (target.endsWith("/v1/me")) {
+        if (cookieHeader.includes("ioana_token")) {
+          return new Response(JSON.stringify({ id: "usr_ioana", email: "ioana.moldovan320@gmail.com", displayName: "Ioana" }), { status: 200 });
+        }
+        if (cookieHeader.includes("halo_token")) {
+          return new Response(JSON.stringify({ id: "usr_halo", email: "haloandrei@gmail.com", displayName: "Andrei" }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ id: "usr_other", email: "other.user@example.com", displayName: "Other" }), { status: 200 });
+      }
+      if (target.endsWith("/v1/auth/logout")) {
+        return new Response(null, { status: 204 });
+      }
+      if (target.endsWith("/v1/file-folders") && (!init?.method || init.method === "GET")) {
+        return new Response(JSON.stringify({ folders: [{ id: "ioana-drive-folder", name: "Vision AI Studio", parentId: null, createdAt: "", updatedAt: "" }] }), { status: 200 });
+      }
+      if (target.endsWith("/v1/infoel-ai/pipeline")) {
+        pipelineCalls++;
+        const body = JSON.parse(String(init?.body ?? "{}"));
+        if (authHeader.includes("ioana_token") && body.folderId === "halo-foreign-folder") {
+          return new Response(JSON.stringify({ error: "folder_not_found" }), { status: 404 });
+        }
+        return new Response(JSON.stringify({ id: "job-ioana-1", status: "queued", model: body.model, kind: "video" }), { status: 202 });
+      }
+      if (target.includes("/v1/infoel-ai/jobs/job-ioana-1")) {
+        return new Response(JSON.stringify({
+          id: "job-ioana-1",
+          status: "ready",
+          result: { fileId: "mask-1", faceFileId: "face-1", backgroundVideoFileId: "scene-1" },
+        }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ error: "unexpected_url" }), { status: 500 });
+    };
+
+    const dir = await mkdtemp(join(tmpdir(), "vision-ai-quota-test-"));
+    try {
+      const store = new JsonStore(join(dir, "store.json"));
+      await store.init();
+      await store.update((draft) => {
+        draft.pipelineRuns.push({
+          id: "pipe-shared",
+          organizationId: "org-acme-media",
+          ownerUserId: "usr_halo",
+          title: "Shared Studio Pipeline",
+          folderId: "halo-foreign-folder",
+          folderName: "Vision AI Studio",
+          orientation: "portrait",
+          sourceFileIds: ["uploaded-clip-1"],
+          artifacts: {},
+          steps: { extract: "pending", asset_prep: "pending", video_gen: "pending", lipsync: "pending", postprocess: "pending" },
+          jobs: [],
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        });
+      });
+      const quotaApp = await createApp(store);
+
+      // Non-quota user gets explicit 403 QUOTA_REQUIRED motive
+      const otherSession = await request(quotaApp).get("/api/v1/session").set("Cookie", "oaiflow_access_token=other_token").expect(200);
+      expect(otherSession.body.user.quotaAllowed).toBe(false);
+
+      const deniedRes = await request(quotaApp)
+        .post("/api/v1/pipeline/runs/pipe-shared/execute")
+        .set("Cookie", "oaiflow_access_token=other_token")
+        .send({ step: "extract", model: "sam3", sourceFileId: "uploaded-clip-1" })
+        .expect(403);
+      expect(deniedRes.body.error.code).toBe("QUOTA_REQUIRED");
+      expect(deniedRes.body.error.message).toContain("other.user@example.com");
+
+      // Ioana has quotaAllowed: true and auto-recovers when foreign folderId triggers folder_not_found
+      const ioanaSession = await request(quotaApp).get("/api/v1/session").set("Cookie", "oaiflow_access_token=ioana_token").expect(200);
+      expect(ioanaSession.body.user.quotaAllowed).toBe(true);
+      expect(ioanaSession.body.user.role).toBe("associate");
+
+      const execRes = await request(quotaApp)
+        .post("/api/v1/pipeline/runs/pipe-shared/execute")
+        .set("Cookie", "oaiflow_access_token=ioana_token")
+        .send({ step: "extract", model: "sam3", folderId: "halo-foreign-folder", sourceFileId: "uploaded-clip-1" })
+        .expect(202);
+      expect(pipelineCalls).toBe(2);
+      expect(execRes.body.run.folderId).toBe("ioana-drive-folder");
+
+      // Polling extraction stores faceFileId & backgroundVideoFileId
+      const pollRes = await request(quotaApp)
+        .get(`/api/v1/pipeline/runs/pipe-shared/jobs/${execRes.body.job.id}`)
+        .set("Cookie", "oaiflow_access_token=ioana_token")
+        .expect(200);
+      expect(pollRes.body.run.artifacts.faceFileId).toBe("face-1");
+      expect(pollRes.body.run.artifacts.backgroundVideoFileId).toBe("scene-1");
+
+      // Logout clears cookie
+      const logoutRes = await request(quotaApp).post("/api/auth/logout").set("Cookie", "oaiflow_access_token=ioana_token").expect(200);
+      expect(logoutRes.body.ok).toBe(true);
+    } finally {
+      globalThis.fetch = origFetch;
+      if (prevBypass === undefined) delete process.env.DEV_BYPASS_AUTH;
+      else process.env.DEV_BYPASS_AUTH = prevBypass;
+      if (prevVerify === undefined) delete process.env.AUTH_VERIFY_URL;
+      else process.env.AUTH_VERIFY_URL = prevVerify;
+      if (prevAdmin === undefined) delete process.env.ADMIN_EMAILS;
+      else process.env.ADMIN_EMAILS = prevAdmin;
+      if (prevQuota === undefined) delete process.env.ALLOWED_QUOTA_EMAILS;
+      else process.env.ALLOWED_QUOTA_EMAILS = prevQuota;
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("executes and polls Google Flow (Veo 3.1) video replacement jobs via Gemini API", async () => {
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = async (url) => {
+      const target = String(url);
+      if (target.includes(":predictLongRunning")) {
+        return new Response(JSON.stringify({ name: "models/veo-3.1-generate-preview/operations/op-veo-99" }), { status: 200 });
+      }
+      if (target.includes("/operations/op-veo-99")) {
+        return new Response(JSON.stringify({
+          name: "models/veo-3.1-generate-preview/operations/op-veo-99",
+          done: true,
+          response: {
+            generateVideoResponse: {
+              generatedSamples: [{ video: { uri: "https://generativelanguage.googleapis.com/v1beta/files/vid99:download?alt=media" } }],
+            },
+          },
+        }), { status: 200 });
+      }
+      if (target.includes("/files/vid99:download")) {
+        return new Response(Buffer.from("veo-mp4-video-bytes"), { status: 200, headers: { "Content-Type": "video/mp4" } });
+      }
+      return new Response("not found", { status: 404 });
+    };
+
+    try {
+      const cfgSave = await request(app)
+        .put("/api/v1/pipeline/google-flow-config")
+        .send({ apiKey: "AIzaSyTestGoogleFlowKey12345" })
+        .expect(200);
+      expect(cfgSave.body.configured).toBe(true);
+      expect(cfgSave.body.maskedKey).toBe("AIza••••2345");
+
+      const runCreated = await request(app)
+        .post("/api/v1/pipeline/runs")
+        .send({ title: "Veo Replacement Run", orientation: "portrait" })
+        .expect(201);
+      const runId = runCreated.body.run.id;
+
+      const execVeo = await request(app)
+        .post(`/api/v1/pipeline/runs/${runId}/execute`)
+        .send({
+          step: "video_gen",
+          provider: "google_flow",
+          model: "veo-3.1-generate-preview",
+          prompt: "Cinematic presenter replacement in studio",
+          durationSeconds: 8,
+        })
+        .expect(202);
+      expect(execVeo.body.job.provider).toBe("google_flow");
+      expect(execVeo.body.job.status).toBe("running");
+
+      const pollVeo = await request(app)
+        .get(`/api/v1/pipeline/runs/${runId}/jobs/${execVeo.body.job.id}`)
+        .expect(200);
+      expect(pollVeo.body.job.status).toBe("ready");
+      expect(pollVeo.body.run.artifacts.generatedVideoFileId).toBeTruthy();
+
+      // Stream the stored Veo replacement video directly
+      const mediaId = pollVeo.body.run.artifacts.generatedVideoFileId;
+      const streamed = await request(app).get(`/api/v1/pipeline/runs/${runId}/media/${mediaId}`).expect(200);
+      expect(Buffer.from(streamed.body).toString()).toBe("veo-mp4-video-bytes");
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
 });

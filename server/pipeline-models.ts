@@ -67,8 +67,37 @@ export const SOTA_PIPELINE_MODELS: PipelineModelSpec[] = [
 
   // Step 3: Video generation and character replacement
   {
+    id: "veo-3.1-generate-preview",
+    step: "video_gen",
+    provider: "google_flow",
+    label: "Google Veo 3.1 (Flow Quality)",
+    category: "Google Flow Credits",
+    sota: true,
+    recommended: true,
+    summary: "Google Flow's flagship Veo 3.1 engine using up to 3 character & scene reference images via Gemini API credits."
+  },
+  {
+    id: "veo-3.1-fast-generate-preview",
+    step: "video_gen",
+    provider: "google_flow",
+    label: "Google Veo 3.1 Fast (Low-Credit)",
+    category: "Google Flow Credits",
+    sota: true,
+    summary: "Fast, lower-credit Veo 3.1 video replacement and image-to-video generation via Gemini API."
+  },
+  {
+    id: "veo-2.0-generate-001",
+    step: "video_gen",
+    provider: "google_flow",
+    label: "Google Veo 2.0",
+    category: "Google Flow Credits",
+    sota: false,
+    summary: "Image-anchored and prompt-driven Veo 2.0 video generation via Gemini API."
+  },
+  {
     id: "wan2.2-animate-14b",
     step: "video_gen",
+    provider: "infoelai",
     label: "Wan 2.2 Animate 14B",
     category: "Character Replacement",
     sota: true,
@@ -78,6 +107,7 @@ export const SOTA_PIPELINE_MODELS: PipelineModelSpec[] = [
   {
     id: "wan2.2-vace-14b",
     step: "video_gen",
+    provider: "infoelai",
     label: "Wan 2.2 VACE 14B",
     category: "Conditioned Video",
     sota: true,
@@ -86,6 +116,7 @@ export const SOTA_PIPELINE_MODELS: PipelineModelSpec[] = [
   {
     id: "wan2.2-i2v-a14b",
     step: "video_gen",
+    provider: "infoelai",
     label: "Wan 2.2 I2V A14B",
     category: "Image-to-Video",
     sota: true,
@@ -94,6 +125,7 @@ export const SOTA_PIPELINE_MODELS: PipelineModelSpec[] = [
   {
     id: "wan2.2-t2v-a14b",
     step: "video_gen",
+    provider: "infoelai",
     label: "Wan 2.2 T2V A14B",
     category: "Text-to-Video",
     sota: true,
@@ -102,6 +134,7 @@ export const SOTA_PIPELINE_MODELS: PipelineModelSpec[] = [
   {
     id: "wan2.1-vace-1.3b",
     step: "video_gen",
+    provider: "infoelai",
     label: "Wan 2.1 VACE 1.3B",
     category: "Fast Conditioned Video",
     sota: false,

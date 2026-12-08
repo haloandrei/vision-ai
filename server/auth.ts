@@ -26,6 +26,11 @@ export class AuthError extends Error {
   }
 }
 
+export const DEFAULT_ALLOWED_QUOTA_EMAILS = [
+  "haloandrei@gmail.com",
+  "ioana.moldovan320@gmail.com"
+];
+
 export class SharedSessionVerifier {
   private readonly verifyUrl = process.env.AUTH_VERIFY_URL ?? "https://haloandrei.com/v1/me";
   private readonly cookieName = process.env.AUTH_COOKIE_NAME ?? "oaiflow_access_token";
@@ -36,12 +41,39 @@ export class SharedSessionVerifier {
       .map((email) => email.trim().toLowerCase())
       .filter(Boolean)
   );
+  private readonly allowedQuotaEmails = new Set(
+    ((process.env.ALLOWED_QUOTA_EMAILS ?? DEFAULT_ALLOWED_QUOTA_EMAILS.join(",")) + "," + (process.env.ADMIN_EMAILS ?? ""))
+      .split(",")
+      .map((email) => email.trim().toLowerCase())
+      .filter(Boolean)
+  );
   private readonly cache = new Map<string, CachedIdentity>();
 
   constructor(private readonly store: JsonStore) {}
 
+  getCookieName() {
+    return this.cookieName;
+  }
+
+  getVerifyUrl() {
+    return this.verifyUrl;
+  }
+
   getConfiguredAdminEmails() {
     return [...this.adminEmails];
+  }
+
+  isQuotaAllowed(email: string): boolean {
+    if (process.env.DEV_BYPASS_AUTH === "true" && process.env.NODE_ENV !== "production") {
+      return true;
+    }
+    return this.allowedQuotaEmails.has(email.trim().toLowerCase());
+  }
+
+  evict(token?: string | null) {
+    if (!token) return;
+    const digest = createHash("sha256").update(token).digest("hex");
+    this.cache.delete(digest);
   }
 
   assertProductionConfig() {
@@ -75,6 +107,7 @@ export class SharedSessionVerifier {
       currentOrgId,
       role,
       organizations,
+      quotaAllowed: this.isQuotaAllowed(identity.email),
       authMethod: process.env.DEV_BYPASS_AUTH === "true" && process.env.NODE_ENV !== "production" ? "development" : "session"
     };
   }
@@ -94,9 +127,13 @@ export class SharedSessionVerifier {
 
     // If user has no memberships but orgs exist:
     if (userMemberships.length === 0 && snapshot.organizations.length > 0) {
-      // Auto-join default org with viewer or admin role
       const defaultOrg = snapshot.organizations[0];
-      const initialRole: OrgRole = isGlobalAdmin ? "admin" : defaultOrg.defaultRole || "viewer";
+      const targetedInvite = snapshot.invites.find(
+        (inv) => inv.organizationId === defaultOrg.id && inv.targetEmail?.toLowerCase() === normalizedEmail
+      );
+      const initialRole: OrgRole = isGlobalAdmin
+        ? "admin"
+        : targetedInvite?.role ?? (this.isQuotaAllowed(normalizedEmail) ? "associate" : defaultOrg.defaultRole || "viewer");
       const newMember = {
         organizationId: defaultOrg.id,
         userId: identity.id,

@@ -22,10 +22,12 @@ import { api } from "../api.ts";
 import type {
   DriveFolder,
   DriveMediaFile,
+  GoogleFlowConfigStatus,
   InfoelSchedulerStatus,
   PipelineModelSpec,
   PipelineRun,
   PipelineStepId,
+  VideoGenProvider,
 } from "../types.ts";
 import { VideoPreviewCard } from "./VideoPreviewCard.tsx";
 
@@ -39,6 +41,8 @@ const STEP_ORDER: { id: PipelineStepId; number: string; title: string; subtitle:
 
 interface MediaPipelineStudioProps {
   canEdit: boolean;
+  quotaAllowed?: boolean;
+  userEmail?: string;
   initialCampaignId?: string;
   initialProjectId?: string;
   initialProjectTitle?: string;
@@ -50,6 +54,8 @@ interface MediaPipelineStudioProps {
 
 export function MediaPipelineStudio({
   canEdit,
+  quotaAllowed = true,
+  userEmail,
   initialCampaignId,
   initialProjectId,
   initialProjectTitle,
@@ -79,6 +85,7 @@ export function MediaPipelineStudio({
   const [loadingLibrary, setLoadingLibrary] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [submittingStep, setSubmittingStep] = useState(false);
+  const [stepError, setStepError] = useState<string | null>(null);
 
   // Step 1 Extraction inputs
   const [extractPose, setExtractPose] = useState(true);
@@ -96,7 +103,13 @@ export function MediaPipelineStudio({
   );
   const [assetRole, setAssetRole] = useState<"avatar" | "background">("avatar");
 
+  const [videoProvider, setVideoProvider] = useState<VideoGenProvider>("infoelai");
   const [wanModel, setWanModel] = useState("wan2.2-animate-14b");
+  const [veoModel, setVeoModel] = useState("veo-3.1-generate-preview");
+  const [googleFlowConfig, setGoogleFlowConfig] = useState<GoogleFlowConfigStatus>({ configured: false, source: "none" });
+  const [googleApiKeyInput, setGoogleApiKeyInput] = useState("");
+  const [editingGoogleKey, setEditingGoogleKey] = useState(false);
+  const [savingGoogleKey, setSavingGoogleKey] = useState(false);
   const [videoPrompt, setVideoPrompt] = useState(
     "Confident studio presenter demonstrating the product with smooth natural camera movement"
   );
@@ -123,8 +136,13 @@ export function MediaPipelineStudio({
       const runsRes = await api.getPipelineRuns(initialCampaignId, initialProjectId);
       setRuns(runsRes.runs);
       if (!activeRun && runsRes.runs.length > 0) setActiveRun(runsRes.runs[0]);
-      const [folderRes, modelsRes] = await Promise.all([api.getDriveFolders(initialFolderName), api.getPipelineModels()]);
+      const [folderRes, modelsRes, veoCfg] = await Promise.all([
+        api.getDriveFolders(initialFolderName),
+        api.getPipelineModels(),
+        api.getGoogleFlowConfig().catch(() => ({ configured: false, source: "none" as const })),
+      ]);
       setFolders(folderRes.folders);
+      setGoogleFlowConfig(veoCfg);
       const targetFolderId = activeFolderId || folderRes.designatedFolder?.id || folderRes.folders[0]?.id || "";
       setActiveFolderId(targetFolderId);
       setModels(modelsRes.models);
@@ -183,11 +201,14 @@ export function MediaPipelineStudio({
           const res = await api.pollPipelineJob(activeRun.id, job.id);
           setActiveRun(res.run);
           setRuns((prev) => prev.map((r) => (r.id === res.run.id ? res.run : r)));
+          const label = res.job.provider === "google_flow" ? "Google Flow (Veo)" : "InfoelAI";
           if (res.job.status === "ready") {
-            onToast(`InfoelAI completed ${res.job.model}`);
+            onToast(`${label} completed ${res.job.model}`);
             if (activeFolderId) void refreshFiles(activeFolderId);
           } else if (res.job.status === "failed") {
-            onToast(`InfoelAI job failed: ${res.job.error || "worker error"}`);
+            const failMsg = `${label} job failed: ${res.job.error || "worker error"}`;
+            setStepError(failMsg);
+            onToast(failMsg);
           }
         }
       } catch {
@@ -230,11 +251,27 @@ export function MediaPipelineStudio({
         const res = await api.uploadDriveFile(item, activeFolderId || undefined);
         uploaded.push(res.file);
       }
+      const uploadedIds = uploaded.map((u) => u.id);
+      const nextSelected = [...uploadedIds, ...selectedFileIds.filter((id) => !uploadedIds.includes(id))];
       setFiles((prev) => [...uploaded, ...prev]);
-      setSelectedFileIds((prev) => [...uploaded.map((u) => u.id), ...prev]);
+      setSelectedFileIds(nextSelected);
+      setStepError(null);
+      if (activeRun && canEdit) {
+        try {
+          const updated = await api.updatePipelineRun(activeRun.id, {
+            sourceFileIds: nextSelected,
+            folderId: activeFolderId || undefined,
+          });
+          setActiveRun(updated.run);
+        } catch {
+          // keep local selection if run patch fails
+        }
+      }
       onToast(`Uploaded ${uploaded.length} asset(s) to OAIFLow Drive`);
     } catch (error: any) {
-      onToast(error.message || "Upload failed");
+      const msg = error.message || "Upload failed";
+      setStepError(msg);
+      onToast(msg);
     } finally {
       setUploading(false);
     }
@@ -282,17 +319,39 @@ export function MediaPipelineStudio({
     }
   };
 
+  const handleSaveGoogleKey = async () => {
+    if (!canEdit) return;
+    setSavingGoogleKey(true);
+    setStepError(null);
+    try {
+      const saved = await api.saveGoogleFlowConfig(googleApiKeyInput.trim());
+      setGoogleFlowConfig(saved);
+      setGoogleApiKeyInput("");
+      setEditingGoogleKey(false);
+      onToast(saved.configured ? "Saved Google Flow / Gemini API key" : "Cleared Google Flow API key");
+    } catch (error: any) {
+      const msg = error.message || "Could not save Google Flow API key";
+      setStepError(msg);
+      onToast(msg);
+    } finally {
+      setSavingGoogleKey(false);
+    }
+  };
+
   const handleRunStep = async (step: PipelineStepId, overrideModel?: string) => {
     if (!canEdit) return;
     setSubmittingStep(true);
+    setStepError(null);
     try {
       const run = await ensureRun();
       const aspectRatio = run.orientation === "portrait" ? "9:16" : "16:9";
+      const folderIdParam = activeFolderId && activeFolderId !== "__ALL__" ? activeFolderId : undefined;
       let model = overrideModel || "";
       let payload: Parameters<typeof api.executePipelineStep>[1] = {
         step,
         model: "",
         aspectRatio,
+        folderId: folderIdParam,
       };
 
       if (step === "extract") {
@@ -306,7 +365,8 @@ export function MediaPipelineStudio({
           step,
           model,
           aspectRatio,
-          sourceFileId: selectedFileIds[0],
+          folderId: folderIdParam,
+          sourceFileId: selectedFileIds[0] || run.sourceFileIds[0],
           extractors,
           targetLabel: extractTargetLabel,
         };
@@ -316,25 +376,39 @@ export function MediaPipelineStudio({
           step,
           model,
           aspectRatio,
+          folderId: folderIdParam,
           assetRole,
           prompt: assetRole === "avatar" ? avatarPrompt : bgPrompt,
           referenceFileIds: selectedFileIds.slice(0, 4),
         };
       } else if (step === "video_gen") {
-        model = overrideModel || wanModel;
+        const isGoogle = videoProvider === "google_flow";
+        model = overrideModel || (isGoogle ? veoModel : wanModel);
         payload = {
           step,
           model,
+          provider: videoProvider,
+          googleApiKey: isGoogle && googleApiKeyInput.trim() ? googleApiKeyInput.trim() : undefined,
+          saveGoogleApiKey: isGoogle && Boolean(googleApiKeyInput.trim()),
           aspectRatio,
+          folderId: folderIdParam,
           sourceFileId: selectedFileIds.find((id) => files.find((file) => file.id === id)?.kind === "video") ?? run.sourceFileIds[0],
           prompt: videoPrompt,
           negativePrompt,
           durationSeconds,
           startImageFileId: run.artifacts.avatarFileId || selectedFileIds.find((id) => files.find((f) => f.id === id)?.kind === "image"),
           poseFileId: run.artifacts.poseFileId,
+          faceFileId: run.artifacts.faceFileId,
           depthFileId: run.artifacts.depthFileId,
           maskFileId: run.artifacts.maskFileId,
-          referenceFileIds: [run.artifacts.avatarFileId, run.artifacts.backgroundFileId].filter((v): v is string => Boolean(v)),
+          backgroundVideoFileId: run.artifacts.backgroundVideoFileId,
+          referenceFileIds: [
+            run.artifacts.avatarFileId,
+            run.artifacts.backgroundFileId,
+            ...selectedFileIds.filter((id) => files.find((f) => f.id === id)?.kind === "image"),
+          ]
+            .filter((v, idx, arr): v is string => Boolean(v) && arr.indexOf(v) === idx)
+            .slice(0, 3),
         };
       } else if (step === "lipsync") {
         model = overrideModel || lipSyncModel;
@@ -346,6 +420,7 @@ export function MediaPipelineStudio({
           step,
           model,
           aspectRatio,
+          folderId: folderIdParam,
           sourceFileId: selectedVideo,
           audioFileId: run.artifacts.audioFileId || selectedAudio,
           ttsText: ttsText.trim() || undefined,
@@ -361,6 +436,7 @@ export function MediaPipelineStudio({
           step,
           model,
           aspectRatio,
+          folderId: folderIdParam,
           sourceFileId: sourceVideo,
           audioFileId: run.artifacts.audioFileId,
           fps: targetFps,
@@ -370,14 +446,23 @@ export function MediaPipelineStudio({
       }
 
       const res = await api.executePipelineStep(run.id, payload);
+      if (step === "video_gen" && videoProvider === "google_flow" && googleApiKeyInput.trim()) {
+        const refreshedCfg = await api.getGoogleFlowConfig().catch(() => null);
+        if (refreshedCfg) setGoogleFlowConfig(refreshedCfg);
+        setGoogleApiKeyInput("");
+        setEditingGoogleKey(false);
+      }
       setActiveRun(res.run);
       setRuns((prev) => prev.map((r) => (r.id === res.run.id ? res.run : r)));
       if (res.file) {
         setFiles((prev) => [res.file!, ...prev.filter((f) => f.id !== res.file!.id)]);
       }
-      onToast(`Queued ${model} on infoelai scheduler (${res.job.status})`);
+      const providerName = step === "video_gen" && videoProvider === "google_flow" ? "Google Flow (Veo)" : "InfoelAI scheduler";
+      onToast(`Queued ${model} on ${providerName} (${res.job.status})`);
     } catch (error: any) {
-      onToast(error.message || "Failed to queue pipeline job on infoelai");
+      const msg = error.message || "Failed to queue pipeline job";
+      setStepError(msg);
+      onToast(msg);
     } finally {
       setSubmittingStep(false);
     }
@@ -397,7 +482,8 @@ export function MediaPipelineStudio({
     return undefined;
   };
 
-  const stepModels = (step: PipelineStepId) => models.filter((m) => m.step === step);
+  const stepModels = (step: PipelineStepId, providerFilter?: VideoGenProvider) =>
+    models.filter((m) => m.step === step && (!providerFilter || (m.provider ?? "infoelai") === providerFilter));
 
   return (
     <div className="pipeline-studio">
@@ -645,13 +731,44 @@ export function MediaPipelineStudio({
                   <span className="step-num">{step.number}</span>
                   <span className="step-text">
                     <strong>{step.title}</strong>
-                    <small>{status === "ready" ? "Ready" : status === "skipped" ? "Skipped" : status === "queued" || status === "running" ? "Queued on infoelai" : "Optional"}</small>
+                    <small>
+                      {status === "ready"
+                        ? "Ready"
+                        : status === "skipped"
+                          ? "Skipped"
+                          : status === "queued" || status === "running"
+                            ? activeRun?.jobs.find((j) => j.step === step.id)?.provider === "google_flow"
+                              ? "Running on Google Flow"
+                              : "Queued on infoelai"
+                            : "Optional"}
+                    </small>
                   </span>
                   {status === "ready" && <CheckCircle2 size={14} className="step-done-icon" />}
                 </button>
               );
             })}
           </div>
+
+          {/* Quota & Inline Error Alerts */}
+          {!quotaAllowed && (
+            <div className="pipeline-inline-alert warning" role="alert">
+              <div>
+                <strong>No pipeline quota assigned to {userEmail || "this account"}</strong>
+                <p>Pipeline GPU and Google Flow credits are restricted to registered quota accounts (haloandrei@gmail.com and ioana.moldovan320@gmail.com). Switch account in the top-right menu to run jobs.</p>
+              </div>
+            </div>
+          )}
+          {stepError && (
+            <div className="pipeline-inline-alert error" role="alert">
+              <div>
+                <strong>Pipeline action could not run</strong>
+                <p>{stepError}</p>
+              </div>
+              <button type="button" className="icon-btn" aria-label="Dismiss error" onClick={() => setStepError(null)}>
+                <X size={14} />
+              </button>
+            </div>
+          )}
 
           {/* Active Step Screen */}
           <div className="pipeline-step-body">
@@ -806,9 +923,85 @@ export function MediaPipelineStudio({
                   <Play size={18} />
                   <div>
                     <h3>Step 3 · Video Replacement</h3>
-                    <p>Use the source video, extracted controls, and avatar reference to generate the replacement shot.</p>
+                    <p>Toggle between local InfoelAI (Wan 2.2) or your Google Flow / Veo API credits for higher-fidelity replacement shots.</p>
                   </div>
                 </div>
+
+                <div className="video-provider-toggle" role="group" aria-label="Video replacement provider">
+                  <button
+                    type="button"
+                    className={`provider-toggle-btn ${videoProvider === "infoelai" ? "active" : ""}`}
+                    onClick={() => {
+                      setVideoProvider("infoelai");
+                      if (wanModel === "wan2.2-animate-14b" && durationSeconds > 5) setDurationSeconds(5);
+                    }}
+                  >
+                    <Cpu size={14} />
+                    <div>
+                      <strong>Local InfoelAI (Wan 2.2)</strong>
+                      <small>On-premise GPU cluster</small>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    className={`provider-toggle-btn google-flow ${videoProvider === "google_flow" ? "active" : ""}`}
+                    onClick={() => {
+                      setVideoProvider("google_flow");
+                      if (![4, 6, 8].includes(durationSeconds)) setDurationSeconds(8);
+                    }}
+                  >
+                    <Sparkles size={14} />
+                    <div>
+                      <strong>Google Flow / Veo API</strong>
+                      <small>Use free Gemini / Veo credits</small>
+                    </div>
+                  </button>
+                </div>
+
+                {videoProvider === "google_flow" && (
+                  <div className="google-flow-key-card">
+                    <div className="google-flow-key-header">
+                      <div>
+                        <strong>Google AI Studio / Gemini API Key</strong>
+                        <small>
+                          {googleFlowConfig.configured
+                            ? `Active key (${googleFlowConfig.maskedKey} · ${googleFlowConfig.source === "env" ? "server env" : "saved"})`
+                            : "Paste your free-credit Gemini / Google AI Studio API key to call Veo 3.1 / Veo 2."}
+                        </small>
+                      </div>
+                      {googleFlowConfig.configured && !editingGoogleKey && canEdit && (
+                        <button type="button" className="btn-secondary" onClick={() => setEditingGoogleKey(true)}>
+                          Update Key
+                        </button>
+                      )}
+                    </div>
+                    {(!googleFlowConfig.configured || editingGoogleKey) && canEdit && (
+                      <div className="google-flow-key-form">
+                        <input
+                          type="password"
+                          className="form-input"
+                          placeholder="AIzaSy..."
+                          aria-label="Google Flow Gemini API Key"
+                          value={googleApiKeyInput}
+                          onChange={(e) => setGoogleApiKeyInput(e.target.value)}
+                        />
+                        <button
+                          type="button"
+                          className="btn-secondary"
+                          disabled={savingGoogleKey || !googleApiKeyInput.trim()}
+                          onClick={() => void handleSaveGoogleKey()}
+                        >
+                          {savingGoogleKey ? "Saving..." : "Save Key"}
+                        </button>
+                        {editingGoogleKey && (
+                          <button type="button" className="btn-secondary" onClick={() => { setEditingGoogleKey(false); setGoogleApiKeyInput(""); }}>
+                            Cancel
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 <div className="carried-inputs-chips">
                   <span className={activeRun?.artifacts.poseFileId ? "ready" : ""}>
@@ -830,27 +1023,64 @@ export function MediaPipelineStudio({
 
                 <div className="form-row-2">
                   <div className="form-group">
-                    <label className="form-label" htmlFor="replacement-model">Video model</label>
-                    <select id="replacement-model" className="form-select" value={wanModel} onChange={(e) => setWanModel(e.target.value)}>
-                      {stepModels("video_gen").map((m) => (
-                        <option key={m.id} value={m.id}>
-                          {m.label}{scheduler?.connected && !scheduler.models.includes(m.id) ? " · Unavailable on worker" : ""}
-                        </option>
-                      ))}
-                    </select>
+                    <label className="form-label" htmlFor="replacement-model">
+                      {videoProvider === "google_flow" ? "Google Flow (Veo) model" : "InfoelAI Video model"}
+                    </label>
+                    {videoProvider === "google_flow" ? (
+                      <select
+                        id="replacement-model"
+                        className="form-select"
+                        value={veoModel}
+                        onChange={(e) => setVeoModel(e.target.value)}
+                      >
+                        {stepModels("video_gen", "google_flow").map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.label}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <select
+                        id="replacement-model"
+                        className="form-select"
+                        value={wanModel}
+                        onChange={(e) => {
+                          setWanModel(e.target.value);
+                          if (e.target.value === "wan2.2-animate-14b" && durationSeconds > 5) setDurationSeconds(5);
+                        }}
+                      >
+                        {stepModels("video_gen", "infoelai").map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.label}{scheduler?.connected && !scheduler.models.includes(m.id) ? " · Unavailable on worker" : ""}
+                          </option>
+                        ))}
+                      </select>
+                    )}
                   </div>
                   <div className="form-group">
                     <label className="form-label">Duration</label>
-                    <select
-                      className="form-select"
-                      value={durationSeconds}
-                      onChange={(e) => setDurationSeconds(Number(e.target.value))}
-                    >
-                      <option value={2}>2 seconds (fast)</option>
-                      <option value={5}>5 seconds (standard)</option>
-                      <option value={10}>10 seconds</option>
-                      <option value={30}>30 seconds (extended I2V)</option>
-                    </select>
+                    {videoProvider === "google_flow" ? (
+                      <select
+                        className="form-select"
+                        value={[4, 6, 8].includes(durationSeconds) ? durationSeconds : 8}
+                        onChange={(e) => setDurationSeconds(Number(e.target.value))}
+                      >
+                        <option value={4}>4 seconds (fast clip)</option>
+                        <option value={6}>6 seconds</option>
+                        <option value={8}>8 seconds (required with reference images)</option>
+                      </select>
+                    ) : (
+                      <select
+                        className="form-select"
+                        value={durationSeconds}
+                        onChange={(e) => setDurationSeconds(Number(e.target.value))}
+                      >
+                        <option value={2}>2 seconds (fast)</option>
+                        <option value={5}>5 seconds (standard)</option>
+                        {wanModel !== "wan2.2-animate-14b" && <option value={10}>10 seconds</option>}
+                        {wanModel !== "wan2.2-animate-14b" && <option value={30}>30 seconds (extended I2V)</option>}
+                      </select>
+                    )}
                   </div>
                 </div>
 
@@ -883,10 +1113,23 @@ export function MediaPipelineStudio({
                   <button
                     type="button"
                     className="btn-primary"
-                    disabled={!canEdit || submittingStep}
+                    disabled={
+                      !canEdit ||
+                      !quotaAllowed ||
+                      submittingStep ||
+                      (videoProvider === "infoelai" && Boolean(scheduler?.connected && !scheduler.models.includes(wanModel)))
+                    }
                     onClick={() => void handleRunStep("video_gen")}
                   >
-                    <Play size={14} /> Queue WAN Render on InfoelAI
+                    {videoProvider === "google_flow" ? (
+                      <>
+                        <Sparkles size={14} /> Generate with Google Flow (Veo)
+                      </>
+                    ) : (
+                      <>
+                        <Play size={14} /> Queue WAN Render on InfoelAI
+                      </>
+                    )}
                   </button>
                 </div>
               </div>

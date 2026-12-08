@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
+import { parseCookie } from "cookie";
 import cors from "cors";
 import express, { type NextFunction, type Request, type Response } from "express";
 import helmet from "helmet";
@@ -15,6 +16,7 @@ import {
   RequestStatus
 } from "../src/types.ts";
 import { AuthError, type RequestPrincipal, SharedSessionVerifier } from "./auth.ts";
+import { PipelineServiceError, resolveOaiflowBaseUrl } from "./oaiflow-media.ts";
 import { registerPipelineRoutes } from "./pipeline-routes.ts";
 import { JsonStore } from "./store.ts";
 
@@ -163,6 +165,148 @@ export async function createApp(store = new JsonStore()) {
     res.json({ status: "ok", service: "vision-ai", timestamp: new Date().toISOString() });
   });
 
+  const RETURN_COOKIE = "vision_ai_return";
+  const publicUrl = new URL(process.env.PUBLIC_URL ?? "https://vision-ai.haloandrei.com");
+  const authLoginUrl = process.env.AUTH_LOGIN_URL ?? "https://haloandrei.com/login";
+  const isHaloSubdomain =
+    publicUrl.hostname === "haloandrei.com" || publicUrl.hostname.endsWith(".haloandrei.com");
+
+  const sanitizeReturnPath = (raw: unknown): string => {
+    if (typeof raw !== "string") return "/";
+    const trimmed = raw.trim();
+    if (!trimmed.startsWith("/") || trimmed.startsWith("//")) return "/";
+    return trimmed;
+  };
+
+  const handleLogout = asyncRoute(async (req, res) => {
+    res.set("Cache-Control", "no-store");
+    const cookieName = sessionVerifier.getCookieName();
+    const token = parseCookie(req.headers.cookie ?? "")[cookieName];
+    sessionVerifier.evict(token);
+
+    if (token) {
+      const logoutUrl = new URL("/v1/auth/logout", resolveOaiflowBaseUrl()).toString();
+      await fetch(logoutUrl, {
+        method: "POST",
+        headers: { Cookie: req.headers.cookie ?? "", Accept: "application/json" },
+        redirect: "manual",
+        signal: AbortSignal.timeout(5_000),
+      }).catch(() => null);
+    }
+
+    const secure = process.env.NODE_ENV === "production" || publicUrl.protocol === "https:";
+    if (isHaloSubdomain) {
+      res.clearCookie(cookieName, {
+        path: "/",
+        domain: "haloandrei.com",
+        httpOnly: true,
+        sameSite: "lax",
+        secure,
+      });
+      res.append(
+        "Set-Cookie",
+        `${cookieName}=; Path=/; Domain=.haloandrei.com; Expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; SameSite=Lax${secure ? "; Secure" : ""}`
+      );
+    }
+    res.clearCookie(cookieName, {
+      path: "/",
+      httpOnly: true,
+      sameSite: "lax",
+      secure,
+    });
+    res.status(200).json({ ok: true });
+  });
+
+  app.post("/api/auth/logout", handleLogout);
+
+  app.get("/api/auth/login", asyncRoute(async (req, res) => {
+    const safePath = sanitizeReturnPath(req.query.returnTo);
+    const oaiflowOrigin = resolveOaiflowBaseUrl();
+    try {
+      const upstream = await fetch(`${oaiflowOrigin}/v1/auth/oauth/google/start`, {
+        redirect: "manual",
+        headers: {
+          "x-forwarded-host": publicUrl.host,
+          "x-forwarded-proto": publicUrl.protocol.replace(":", ""),
+          referer: `${publicUrl.origin}/`,
+          cookie: req.headers.cookie || "",
+        },
+        signal: AbortSignal.timeout(8_000),
+      });
+      const location = upstream.headers.get("location");
+      if (location && location.startsWith("https://accounts.google.com/")) {
+        const setCookies = upstream.headers.getSetCookie();
+        for (const c of setCookies) {
+          res.append("Set-Cookie", c);
+        }
+        res.cookie(RETURN_COOKIE, safePath, {
+          path: "/oauth/callback",
+          httpOnly: true,
+          secure: publicUrl.protocol === "https:",
+          sameSite: "lax",
+          maxAge: 900_000,
+        });
+        res.redirect(303, location);
+        return;
+      }
+    } catch {
+      // Fall back to configured AUTH_LOGIN_URL
+    }
+    res.redirect(303, authLoginUrl);
+  }));
+
+  app.get("/oauth/callback", asyncRoute(async (req, res) => {
+    const cookies = parseCookie(req.headers.cookie ?? "");
+    const savedReturn = cookies[RETURN_COOKIE];
+    res.clearCookie(RETURN_COOKIE, { path: "/oauth/callback" });
+    const safePath = sanitizeReturnPath(savedReturn || req.query.returnTo);
+    const exchangeCode = typeof req.query.exchangeCode === "string" ? req.query.exchangeCode.trim() : "";
+
+    if (req.query.error || !exchangeCode) {
+      res.redirect(303, `${safePath}${safePath.includes("?") ? "&" : "?"}authError=1`);
+      return;
+    }
+
+    try {
+      const oaiflowOrigin = resolveOaiflowBaseUrl();
+      const exchangeRes = await fetch(`${oaiflowOrigin}/v1/auth/session/exchange`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-forwarded-host": publicUrl.host,
+          "x-forwarded-proto": publicUrl.protocol.replace(":", ""),
+        },
+        body: JSON.stringify({ exchangeCode }),
+        signal: AbortSignal.timeout(8_000),
+      });
+      if (!exchangeRes.ok) {
+        res.redirect(303, `${safePath}${safePath.includes("?") ? "&" : "?"}authError=1`);
+        return;
+      }
+      const setCookies = exchangeRes.headers.getSetCookie();
+      if (setCookies.length) {
+        for (const c of setCookies) {
+          res.append("Set-Cookie", isHaloSubdomain ? c : c.replace(/;\s*domain=[^;]+/gi, ""));
+        }
+      } else {
+        const payload = (await exchangeRes.json().catch(() => null)) as { token?: string } | null;
+        if (payload?.token) {
+          res.cookie(sessionVerifier.getCookieName(), payload.token, {
+            path: "/",
+            domain: isHaloSubdomain ? "haloandrei.com" : undefined,
+            httpOnly: true,
+            sameSite: "lax",
+            secure: publicUrl.protocol === "https:",
+            maxAge: 7 * 86_400_000,
+          });
+        }
+      }
+      res.redirect(303, safePath);
+    } catch {
+      res.redirect(303, `${safePath}${safePath.includes("?") ? "&" : "?"}authError=1`);
+    }
+  }));
+
   const api = express.Router();
 
   // Authentication middleware
@@ -181,6 +325,8 @@ export async function createApp(store = new JsonStore()) {
     const user = principal(res);
     res.json({ user });
   });
+
+  api.post("/logout", handleLogout);
 
   // -------------------------------------------------------------
   // Organizations, Memberships, and Invites
@@ -709,7 +855,15 @@ export async function createApp(store = new JsonStore()) {
   });
 
   app.use((error: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    if (res.headersSent) {
+      _next(error);
+      return;
+    }
     if (error instanceof AuthError) {
+      res.status(error.status).json({ error: { code: error.code, message: error.message } } satisfies ApiErrorBody);
+      return;
+    }
+    if (error instanceof PipelineServiceError) {
       res.status(error.status).json({ error: { code: error.code, message: error.message } } satisfies ApiErrorBody);
       return;
     }
@@ -725,7 +879,11 @@ export async function createApp(store = new JsonStore()) {
       return;
     }
     console.error("Unhandled server error:", error);
-    res.status(500).json({ error: { code: "INTERNAL_ERROR", message: "The server could not complete the request." } } satisfies ApiErrorBody);
+    const fallbackMessage =
+      error instanceof Error && error.message
+        ? error.message
+        : "The server could not complete the request.";
+    res.status(500).json({ error: { code: "INTERNAL_ERROR", message: fallbackMessage } } satisfies ApiErrorBody);
   });
 
   return app;

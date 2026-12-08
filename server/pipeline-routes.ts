@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import express, { type Request, type Response, type Router } from "express";
 import { z } from "zod";
@@ -11,7 +12,16 @@ import type {
 } from "../src/types.ts";
 import type { RequestPrincipal } from "./auth.ts";
 import {
+  getGoogleFlowConfigStatus,
+  pollGoogleVeoJob,
+  resolveGoogleFlowApiKey,
+  saveGoogleFlowApiKey,
+  submitGoogleVeoJob,
+  type VeoReferenceImage,
+} from "./google-veo.ts";
+import {
   classifyMediaKind,
+  downloadDriveFileBytes,
   ensureDriveFolder,
   extractOaiflowToken,
   fetchInfoelSchedulerUsage,
@@ -20,6 +30,7 @@ import {
   listDriveFilesInFolder,
   listDriveFolders,
   moveDriveFileToFolder,
+  PipelineServiceError,
   pollInfoelSchedulerJob,
   streamDriveFile,
   submitToInfoelScheduler,
@@ -48,14 +59,17 @@ const createRunSchema = z.object({
 
 const patchRunSchema = z.object({
   orientation: z.enum(["landscape", "portrait"]).optional(),
+  folderId: z.string().trim().max(120).optional(),
   sourceFileIds: z.array(z.string().trim().min(1)).max(12).optional(),
   artifacts: z
     .object({
       poseFileId: z.string().optional(),
+      faceFileId: z.string().optional(),
       depthFileId: z.string().optional(),
       maskFileId: z.string().optional(),
       avatarFileId: z.string().optional(),
       backgroundFileId: z.string().optional(),
+      backgroundVideoFileId: z.string().optional(),
       generatedVideoFileId: z.string().optional(),
       lipSyncedVideoFileId: z.string().optional(),
       finalVideoFileId: z.string().optional(),
@@ -65,9 +79,17 @@ const patchRunSchema = z.object({
   stepStates: z.partialRecord(stepEnum, z.enum(["pending", "skipped", "queued", "running", "ready", "failed"])).optional(),
 });
 
+const googleFlowKeySchema = z.object({
+  apiKey: z.string().max(300),
+});
+
 const executeStepSchema = z.object({
   step: stepEnum,
   model: z.string().trim().min(1).max(80),
+  provider: z.enum(["infoelai", "google_flow"]).optional(),
+  googleApiKey: z.string().trim().max(300).optional(),
+  saveGoogleApiKey: z.boolean().optional(),
+  folderId: z.string().trim().max(120).optional(),
   prompt: z.string().trim().max(4000).optional(),
   negativePrompt: z.string().trim().max(2000).optional(),
   aspectRatio: z.enum(["16:9", "9:16", "1:1"]).optional(),
@@ -76,8 +98,10 @@ const executeStepSchema = z.object({
   sourceFileId: z.string().trim().optional(),
   startImageFileId: z.string().trim().optional(),
   poseFileId: z.string().trim().optional(),
+  faceFileId: z.string().trim().optional(),
   depthFileId: z.string().trim().optional(),
   maskFileId: z.string().trim().optional(),
+  backgroundVideoFileId: z.string().trim().optional(),
   audioFileId: z.string().trim().optional(),
   referenceFileIds: z.array(z.string().trim()).max(4).optional(),
   extractors: z.array(z.string().trim()).max(3).optional(),
@@ -152,13 +176,39 @@ export function registerPipelineRoutes(
       cacheControl: false,
       headers: { "Content-Type": asset.mimeType, "Cache-Control": "private, no-store" },
     }, (error) => {
-      if (!error || res.destroyed) return;
+      if (!error || req.aborted || res.destroyed || (error as NodeJS.ErrnoException).code === "ECONNABORTED") return;
       if (res.headersSent) return next(error);
       const { status, headers } = error as Error & { status?: number; headers?: Record<string, string> };
       if (status === 416) return res.set(headers ?? {}).status(416).end();
       return res.status(404).json({ error: { code: "MEDIA_NOT_FOUND", message: "Pipeline media not found." } });
     });
   });
+
+  api.get(
+    "/pipeline/google-flow-config",
+    asyncRoute(async (_req, res) => {
+      const status = await getGoogleFlowConfigStatus(store.filePath);
+      res.json(status);
+    }),
+  );
+
+  api.put(
+    "/pipeline/google-flow-config",
+    requireRoles("admin", "associate"),
+    asyncRoute(async (req, res) => {
+      const user = res.locals.principal as RequestPrincipal;
+      if (!user.quotaAllowed) {
+        throw new PipelineServiceError(
+          403,
+          "QUOTA_REQUIRED",
+          `Account ${user.email} is not registered for pipeline quota.`
+        );
+      }
+      const { apiKey } = googleFlowKeySchema.parse(req.body ?? {});
+      const status = await saveGoogleFlowApiKey(store.filePath, apiKey);
+      res.json(status);
+    }),
+  );
 
   api.get(
     "/drive/folders",
@@ -347,8 +397,18 @@ export function registerPipelineRoutes(
     const state = store.snapshot();
     const runs = state.pipelineRuns
       .filter((run) => canAccessRun(run, user, state.mediaProjects))
-      .filter((run) => (!campaignId || run.campaignId === campaignId) && (!projectId || run.projectId === projectId))
-      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+      .filter((run) => {
+        if (projectId || campaignId) {
+          return (!campaignId || run.campaignId === campaignId) && (!projectId || run.projectId === projectId);
+        }
+        return !run.ownerUserId || run.ownerUserId === user.id;
+      })
+      .sort((a, b) => {
+        const aOwn = a.ownerUserId === user.id ? 1 : 0;
+        const bOwn = b.ownerUserId === user.id ? 1 : 0;
+        if (aOwn !== bOwn) return bOwn - aOwn;
+        return b.updatedAt.localeCompare(a.updatedAt);
+      });
     res.json({ runs });
   });
 
@@ -382,6 +442,7 @@ export function registerPipelineRoutes(
       const run: PipelineRun = {
         id: `pipe-${randomUUID().slice(0, 8)}`,
         organizationId: orgId,
+        ownerUserId: user.id,
         title: input.title,
         campaignId: input.campaignId,
         projectId: input.projectId,
@@ -422,6 +483,7 @@ export function registerPipelineRoutes(
         const run = draft.pipelineRuns.find((r) => r.id === runId);
         if (!run) return;
         if (input.orientation) run.orientation = input.orientation;
+        if (input.folderId !== undefined) run.folderId = input.folderId;
         if (input.sourceFileIds) run.sourceFileIds = input.sourceFileIds;
         if (input.artifacts) run.artifacts = { ...run.artifacts, ...input.artifacts };
         if (input.stepStates) run.steps = { ...run.steps, ...input.stepStates };
@@ -439,12 +501,105 @@ export function registerPipelineRoutes(
     asyncRoute(async (req, res) => {
       const runId = String(req.params.id);
       const input = executeStepSchema.parse(req.body);
-      const existing = visibleRun(runId, res.locals.principal);
+      const user = res.locals.principal as RequestPrincipal;
+      const existing = visibleRun(runId, user);
       if (!existing) {
         return res.status(404).json({ error: { code: "PIPELINE_NOT_FOUND", message: "Pipeline run not found." } });
       }
+      if (!user.quotaAllowed) {
+        throw new PipelineServiceError(
+          403,
+          "QUOTA_REQUIRED",
+          `Your account (${user.email}) does not have pipeline quota enabled. Quota is registered for authorized accounts only.`
+        );
+      }
+
       const token = extractOaiflowToken(req);
       const aspectRatio = input.aspectRatio ?? (existing.orientation === "portrait" ? "9:16" : "16:9");
+      const resolvedSourceFileId = input.sourceFileId ?? existing.sourceFileIds[0];
+
+      if (input.step === "extract" && !resolvedSourceFileId) {
+        throw new PipelineServiceError(
+          400,
+          "SOURCE_FILE_REQUIRED",
+          "Select or upload a source video or image in OAIFLow Drive before running extraction."
+        );
+      }
+
+      const isGoogleFlow =
+        input.step === "video_gen" && (input.provider === "google_flow" || input.model.startsWith("veo-"));
+
+      if (isGoogleFlow) {
+        if (input.saveGoogleApiKey && input.googleApiKey?.trim()) {
+          await saveGoogleFlowApiKey(store.filePath, input.googleApiKey);
+        }
+        const apiKey = await resolveGoogleFlowApiKey(store.filePath, input.googleApiKey);
+
+        const candidateImageIds = [
+          ...new Set(
+            [
+              input.startImageFileId,
+              ...(input.referenceFileIds ?? []),
+              existing.artifacts.avatarFileId,
+              existing.artifacts.backgroundFileId,
+            ].filter((v): v is string => Boolean(v && v.trim()))
+          ),
+        ].slice(0, 3);
+
+        const referenceImages: VeoReferenceImage[] = [];
+        for (const imgId of candidateImageIds) {
+          if (token) {
+            try {
+              const dl = await downloadDriveFileBytes(token, imgId);
+              if (dl.mimeType.startsWith("image/")) {
+                referenceImages.push({ base64: dl.bytes.toString("base64"), mimeType: dl.mimeType });
+              }
+            } catch {
+              // Skip unreadable/non-image references
+            }
+          } else if (existing.importedMedia?.[imgId]?.mimeType.startsWith("image/")) {
+            try {
+              const bytes = await readFile(resolve(mediaRoot, runId, imgId));
+              referenceImages.push({
+                base64: bytes.toString("base64"),
+                mimeType: existing.importedMedia[imgId].mimeType,
+              });
+            } catch {
+              // Ignore missing local file
+            }
+          }
+        }
+
+        const submittedVeo = await submitGoogleVeoJob({
+          apiKey,
+          model: input.model,
+          prompt: input.prompt || "Natural cinematic presenter video replacement preserving scene lighting and motion.",
+          negativePrompt: input.negativePrompt,
+          aspectRatio,
+          durationSeconds: input.durationSeconds,
+          referenceImages,
+        });
+
+        const veoJob: PipelineJobRecord = {
+          id: `veo-${randomUUID().slice(0, 8)}`,
+          step: "video_gen",
+          model: input.model,
+          provider: "google_flow",
+          externalOperationName: submittedVeo.operationName,
+          status: "running",
+          createdAt: new Date().toISOString(),
+        };
+        let updatedRun: PipelineRun | undefined;
+        await store.update((draft) => {
+          const run = draft.pipelineRuns.find((r) => r.id === runId)!;
+          if (input.folderId && input.folderId !== "__ALL__") run.folderId = input.folderId;
+          run.steps.video_gen = "running";
+          run.jobs.unshift(veoJob);
+          run.updatedAt = new Date().toISOString();
+          updatedRun = structuredClone(run);
+        });
+        return res.status(202).json({ run: updatedRun, job: veoJob });
+      }
 
       if (isDevBypass() && !token) {
         const jobId = randomUUID();
@@ -497,19 +652,33 @@ export function registerPipelineRoutes(
         return res.status(401).json({ error: { code: "OAIFLOW_TOKEN_REQUIRED", message: "Sign in via OAIFLow to queue jobs on infoelai." } });
       }
 
-      const submitted = await submitToInfoelScheduler(token, {
+      const requestedFolderId =
+        input.folderId && input.folderId !== "__ALL__"
+          ? input.folderId
+          : existing.ownerUserId === user.id && existing.folderId && !existing.folderId.startsWith("folder-")
+            ? existing.folderId
+            : undefined;
+
+      let effectiveFolderId = requestedFolderId;
+      if (!effectiveFolderId) {
+        effectiveFolderId = (await ensureDriveFolder(token, existing.folderName || DEFAULT_FOLDER_NAME)).id;
+      }
+
+      const buildSchedulerPayload = (folderId?: string) => ({
         step: input.step,
         model: input.model,
         prompt: input.prompt,
         negativePrompt: input.negativePrompt,
         aspectRatio,
         durationSeconds: input.durationSeconds,
-        folderId: existing.folderId || undefined,
-        sourceFileId: input.sourceFileId ?? existing.sourceFileIds[0],
+        folderId,
+        sourceFileId: resolvedSourceFileId,
         startImageFileId: input.startImageFileId ?? existing.artifacts.avatarFileId ?? existing.artifacts.backgroundFileId,
         poseFileId: input.poseFileId ?? existing.artifacts.poseFileId,
+        faceFileId: input.faceFileId ?? existing.artifacts.faceFileId,
         depthFileId: input.depthFileId ?? existing.artifacts.depthFileId,
         maskFileId: input.maskFileId ?? existing.artifacts.maskFileId,
+        backgroundVideoFileId: input.backgroundVideoFileId ?? existing.artifacts.backgroundVideoFileId,
         audioFileId: input.audioFileId ?? existing.artifacts.audioFileId,
         referenceFileIds:
           input.referenceFileIds ??
@@ -522,6 +691,19 @@ export function registerPipelineRoutes(
         ttsLanguage: input.ttsLanguage,
       });
 
+      let submitted: Awaited<ReturnType<typeof submitToInfoelScheduler>>;
+      try {
+        submitted = await submitToInfoelScheduler(token, buildSchedulerPayload(effectiveFolderId));
+      } catch (err) {
+        if (err instanceof PipelineServiceError && err.code === "DRIVE_FOLDER_NOT_FOUND") {
+          const ownFolder = await ensureDriveFolder(token, existing.folderName || DEFAULT_FOLDER_NAME);
+          effectiveFolderId = ownFolder.id;
+          submitted = await submitToInfoelScheduler(token, buildSchedulerPayload(effectiveFolderId));
+        } else {
+          throw err;
+        }
+      }
+
       const job: PipelineJobRecord = {
         id: submitted.id,
         step: input.step,
@@ -533,6 +715,10 @@ export function registerPipelineRoutes(
       let updated: PipelineRun | undefined;
       await store.update((draft) => {
         const run = draft.pipelineRuns.find((r) => r.id === runId)!;
+        if (effectiveFolderId) run.folderId = effectiveFolderId;
+        if (resolvedSourceFileId && !run.sourceFileIds.includes(resolvedSourceFileId)) {
+          run.sourceFileIds = [resolvedSourceFileId, ...run.sourceFileIds];
+        }
         run.steps[input.step] = job.status;
         if (input.step === "lipsync" && input.audioFileId) run.artifacts.audioFileId = input.audioFileId;
         run.jobs.unshift(job);
@@ -558,7 +744,80 @@ export function registerPipelineRoutes(
         return res.status(404).json({ error: { code: "JOB_NOT_FOUND", message: "Job not found on pipeline run." } });
       }
       const token = extractOaiflowToken(req);
-      if (existingJob.provider === "external" || (isDevBypass() && !token) || existingJob.status === "ready" || existingJob.status === "failed") {
+      if (existingJob.status === "ready" || existingJob.status === "failed") {
+        return res.json({ run: runSnapshot, job: existingJob });
+      }
+
+      if (existingJob.provider === "google_flow") {
+        const apiKey = await resolveGoogleFlowApiKey(store.filePath);
+        const veoPoll = await pollGoogleVeoJob({
+          apiKey,
+          operationName: existingJob.externalOperationName || "",
+        });
+        if (veoPoll.status === "running") {
+          return res.json({ run: runSnapshot, job: existingJob });
+        }
+        let updatedRun: PipelineRun | undefined;
+        let updatedVeoJob: PipelineJobRecord | undefined;
+        if (veoPoll.status === "failed") {
+          await store.update((draft) => {
+            const run = draft.pipelineRuns.find((r) => r.id === runId)!;
+            const job = run.jobs.find((j) => j.id === jobId)!;
+            job.status = "failed";
+            job.error = veoPoll.error;
+            job.finishedAt = new Date().toISOString();
+            run.steps.video_gen = "failed";
+            run.updatedAt = new Date().toISOString();
+            updatedRun = structuredClone(run);
+            updatedVeoJob = structuredClone(job);
+          });
+          return res.json({ run: updatedRun, job: updatedVeoJob });
+        }
+
+        const outFilename = `google-flow-${existingJob.model}-${runSnapshot.orientation === "portrait" ? "9x16" : "16x9"}-${Date.now()}.mp4`;
+        let savedFileId: string;
+        if (token) {
+          let targetFolder = runSnapshot.folderId && !runSnapshot.folderId.startsWith("folder-") ? runSnapshot.folderId : null;
+          if (!targetFolder) {
+            targetFolder = (await ensureDriveFolder(token, runSnapshot.folderName || DEFAULT_FOLDER_NAME)).id;
+          }
+          let uploaded: DriveMediaFile;
+          try {
+            uploaded = await uploadDriveFile(token, targetFolder, outFilename, veoPoll.mimeType, veoPoll.videoBytes);
+          } catch {
+            const ownFolder = await ensureDriveFolder(token, runSnapshot.folderName || DEFAULT_FOLDER_NAME);
+            uploaded = await uploadDriveFile(token, ownFolder.id, outFilename, veoPoll.mimeType, veoPoll.videoBytes);
+          }
+          savedFileId = uploaded.id;
+        } else {
+          savedFileId = `veo-media-${randomUUID().slice(0, 8)}`;
+          const runMediaDir = resolve(mediaRoot, runId);
+          await mkdir(runMediaDir, { recursive: true });
+          await writeFile(resolve(runMediaDir, savedFileId), veoPoll.videoBytes);
+        }
+
+        await store.update((draft) => {
+          const run = draft.pipelineRuns.find((r) => r.id === runId)!;
+          const job = run.jobs.find((j) => j.id === jobId)!;
+          job.status = "ready";
+          job.fileId = savedFileId;
+          job.finishedAt = new Date().toISOString();
+          if (!token) {
+            run.importedMedia = {
+              ...(run.importedMedia ?? {}),
+              [savedFileId]: { filename: outFilename, mimeType: veoPoll.mimeType },
+            };
+          }
+          run.artifacts.generatedVideoFileId = savedFileId;
+          run.steps.video_gen = "ready";
+          run.updatedAt = new Date().toISOString();
+          updatedRun = structuredClone(run);
+          updatedVeoJob = structuredClone(job);
+        });
+        return res.json({ run: updatedRun, job: updatedVeoJob });
+      }
+
+      if (existingJob.provider === "external" || (isDevBypass() && !token)) {
         return res.json({ run: runSnapshot, job: existingJob });
       }
       if (!token) {
@@ -585,6 +844,10 @@ export function registerPipelineRoutes(
           assignJobResultToArtifacts(run, job.step, job.model, fileId, job.assetRole ?? assetRole);
         }
         if (job.step === "lipsync" && audioFileId) run.artifacts.audioFileId = audioFileId;
+        if (job.step === "extract" && remote.status === "ready") {
+          if (typeof remote.result?.faceFileId === "string") run.artifacts.faceFileId = remote.result.faceFileId;
+          if (typeof remote.result?.backgroundVideoFileId === "string") run.artifacts.backgroundVideoFileId = remote.result.backgroundVideoFileId;
+        }
         run.steps[job.step] = remote.status;
         run.updatedAt = new Date().toISOString();
         updated = structuredClone(run);

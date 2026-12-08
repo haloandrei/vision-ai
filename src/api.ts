@@ -4,6 +4,7 @@ import type {
   ContentRequestsResponse,
   DriveFolder,
   DriveMediaFile,
+  GoogleFlowConfigStatus,
   InfoelSchedulerStatus,
   MediaProject,
   MediaProjectsResponse,
@@ -18,7 +19,8 @@ import type {
   PipelineStepId,
   PipelineStepStatus,
   ProjectPhaseProgress,
-  SessionUser
+  SessionUser,
+  VideoGenProvider
 } from "./types.ts";
 
 export class ApiError extends Error {
@@ -71,6 +73,12 @@ export const api = {
   // Session
   async getSession(): Promise<{ user: SessionUser }> {
     return request<{ user: SessionUser }>("/api/v1/session");
+  },
+
+  async logout(): Promise<void> {
+    await request<{ ok: boolean }>("/api/auth/logout", {
+      method: "POST"
+    });
   },
 
   // Organizations
@@ -325,6 +333,7 @@ export const api = {
     id: string,
     data: {
       orientation?: "landscape" | "portrait";
+      folderId?: string;
       sourceFileIds?: string[];
       artifacts?: Partial<PipelineRun["artifacts"]>;
       stepStates?: Partial<Record<PipelineStepId, PipelineStepStatus>>;
@@ -336,11 +345,26 @@ export const api = {
     });
   },
 
+  async getGoogleFlowConfig(): Promise<GoogleFlowConfigStatus> {
+    return request("/api/v1/pipeline/google-flow-config");
+  },
+
+  async saveGoogleFlowConfig(apiKey: string): Promise<GoogleFlowConfigStatus> {
+    return request("/api/v1/pipeline/google-flow-config", {
+      method: "PUT",
+      body: JSON.stringify({ apiKey })
+    });
+  },
+
   async executePipelineStep(
     runId: string,
     data: {
       step: PipelineStepId;
       model: string;
+      provider?: VideoGenProvider;
+      googleApiKey?: string;
+      saveGoogleApiKey?: boolean;
+      folderId?: string;
       prompt?: string;
       negativePrompt?: string;
       aspectRatio?: "16:9" | "9:16" | "1:1";
@@ -349,8 +373,10 @@ export const api = {
       sourceFileId?: string;
       startImageFileId?: string;
       poseFileId?: string;
+      faceFileId?: string;
       depthFileId?: string;
       maskFileId?: string;
+      backgroundVideoFileId?: string;
       audioFileId?: string;
       referenceFileIds?: string[];
       extractors?: string[];

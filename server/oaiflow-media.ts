@@ -12,6 +12,16 @@ import type {
   PipelineStepId,
 } from "../src/types.ts";
 
+export class PipelineServiceError extends Error {
+  constructor(
+    public status: number,
+    public code: string,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
 export function resolveOaiflowBaseUrl(): string {
   if (process.env.OAIFLOW_API_URL) {
     return new URL(process.env.OAIFLOW_API_URL).origin;
@@ -159,7 +169,12 @@ export async function uploadDriveFile(
   });
   if (!reserveRes.ok) {
     const err = await reserveRes.json().catch(() => ({}));
-    throw new Error((err as any).error ?? `Reserve failed (${reserveRes.status})`);
+    const detail = typeof (err as any)?.message === "string" ? (err as any).message : (err as any)?.error;
+    throw new PipelineServiceError(
+      reserveRes.status === 413 || reserveRes.status === 507 ? 413 : 502,
+      "DRIVE_RESERVE_FAILED",
+      detail ? `OAIFLow Drive upload rejected: ${detail}` : `OAIFLow Drive could not reserve space (${reserveRes.status}).`
+    );
   }
   const reserved = (await reserveRes.json()) as { fileId: string; token: string };
 
@@ -175,10 +190,35 @@ export async function uploadDriveFile(
   });
   if (!uploadRes.ok) {
     const err = await uploadRes.json().catch(() => ({}));
-    throw new Error((err as any).error ?? `Upload failed (${uploadRes.status})`);
+    const detail = typeof (err as any)?.message === "string" ? (err as any).message : (err as any)?.error;
+    throw new PipelineServiceError(
+      uploadRes.status,
+      "DRIVE_UPLOAD_FAILED",
+      detail ? `OAIFLow Drive upload failed: ${detail}` : `OAIFLow Drive upload failed (${uploadRes.status}).`
+    );
   }
   const uploaded = (await uploadRes.json()) as { file: any };
   return mapOaiflowFile(uploaded.file);
+}
+
+export async function downloadDriveFileBytes(
+  token: string,
+  fileId: string,
+): Promise<{ bytes: Buffer; mimeType: string }> {
+  const upstream = await oaiflowFetch(`/v1/files/${encodeURIComponent(fileId)}/download?inline=true&variant=original`, token, {
+    method: "GET",
+    signal: AbortSignal.timeout(60_000),
+  });
+  if (!upstream.ok) {
+    throw new PipelineServiceError(
+      upstream.status === 404 ? 404 : 502,
+      "DRIVE_FILE_NOT_FOUND",
+      `Reference asset (${fileId}) could not be read from your OAIFLow Drive (${upstream.status}).`
+    );
+  }
+  const mimeType = (upstream.headers.get("content-type") || "image/png").split(";")[0].trim();
+  const arrayBuf = await upstream.arrayBuffer();
+  return { bytes: Buffer.from(arrayBuf), mimeType };
 }
 
 export async function moveDriveFileToFolder(token: string, fileId: string, folderId: string): Promise<void> {
@@ -262,8 +302,10 @@ export async function submitToInfoelScheduler(
     sourceFileId?: string;
     startImageFileId?: string;
     poseFileId?: string;
+    faceFileId?: string;
     depthFileId?: string;
     maskFileId?: string;
+    backgroundVideoFileId?: string;
     audioFileId?: string;
     referenceFileIds?: string[];
     extractors?: string[];
@@ -319,7 +361,68 @@ export async function submitToInfoelScheduler(
   }
 
   const err = await pipelineRes.json().catch(() => ({}));
-  throw new Error((err as any).error ?? `Infoel scheduler error (${pipelineRes.status})`);
+  const rawCode = typeof (err as any)?.error === "string" ? (err as any).error : "";
+  throw mapOaiflowSchedulerError(pipelineRes.status, rawCode, payload.model);
+}
+
+function mapOaiflowSchedulerError(status: number, rawCode: string, model: string): PipelineServiceError {
+  if (status === 401 || rawCode === "unauthorized") {
+    return new PipelineServiceError(401, "OAIFLOW_SESSION_EXPIRED", "Your HaloAndrei SSO session expired. Please sign in again.");
+  }
+  if (status === 402 || rawCode === "plan_required") {
+    return new PipelineServiceError(
+      403,
+      "QUOTA_REQUIRED",
+      "Your account does not have active InfoelAI credits or quota enabled."
+    );
+  }
+  if (rawCode === "folder_not_found") {
+    return new PipelineServiceError(
+      404,
+      "DRIVE_FOLDER_NOT_FOUND",
+      "The target OAIFLow Drive folder does not belong to your signed-in account."
+    );
+  }
+  if (rawCode === "file_not_found") {
+    return new PipelineServiceError(
+      404,
+      "DRIVE_FILE_NOT_FOUND",
+      "The selected media file was not found in your OAIFLow Drive (ensure it finished uploading under this account)."
+    );
+  }
+  if (status === 403 || rawCode === "forbidden" || rawCode === "model_access_denied") {
+    return new PipelineServiceError(
+      403,
+      "QUOTA_FORBIDDEN",
+      "Your account does not have permission or quota for this asset or model."
+    );
+  }
+  if (status === 429 || rawCode === "rate_limited") {
+    return new PipelineServiceError(
+      429,
+      "RATE_LIMITED",
+      "InfoelAI rate limit reached. Please wait a minute and try again."
+    );
+  }
+  if (status === 404) {
+    return new PipelineServiceError(
+      503,
+      "MODEL_UNSUPPORTED",
+      `The InfoelAI scheduler does not accept ${model} pipeline jobs yet.`
+    );
+  }
+  if (status === 503 || rawCode === "worker_unavailable" || rawCode === "model_unavailable") {
+    return new PipelineServiceError(
+      503,
+      "WORKER_UNAVAILABLE",
+      `The InfoelAI GPU worker or model (${model}) is currently offline or unavailable.`
+    );
+  }
+  return new PipelineServiceError(
+    status >= 400 && status < 600 ? status : 502,
+    "SCHEDULER_ERROR",
+    rawCode ? `InfoelAI scheduler rejected request: ${rawCode}` : `InfoelAI scheduler error (HTTP ${status}).`
+  );
 }
 
 export async function pollInfoelSchedulerJob(token: string, jobId: string): Promise<any> {
