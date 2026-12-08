@@ -1,0 +1,22 @@
+services:
+  vision-ai:
+    build: .
+    container_name: vision-ai
+    restart: unless-stopped
+    ports:
+      - "3344:3344"
+    environment:
+      NODE_ENV: production
+      PORT: 3344
+      DATA_FILE: /app/data/vision-ai.json
+    env_file:
+      - path: .env
+        required: true
+        format: raw
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - vision-ai-data:/app/data
+
+volumes:
+  vision-ai-data:
