@@ -118,3 +118,33 @@ test("Step 3 toggles Google Flow / Veo API and mobile layout fits without overfl
 
   await expect(page.getByRole("link", { name: "Sign in / Choose Google Account" })).toBeVisible();
 });
+
+test("clicking project step pills jumps straight to that project's pipeline step and mobile exposes full actions", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.goto("/");
+
+  // Mobile header Quick actions menu offers more than just project creation
+  const quickActionsBtn = page.getByRole("button", { name: "Quick actions" });
+  await expect(quickActionsBtn).toBeVisible();
+  await quickActionsBtn.click();
+  await expect(page.getByRole("button", { name: "New Content Request" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Open AI Pipeline & Upload Media" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Create New Organization" })).toBeVisible();
+
+  // Create a new project from the mobile menu
+  await page.getByRole("button", { name: "New Media Project" }).click();
+  await page.locator("input.form-input").first().fill("Mobile Pill Pipeline Test");
+  await page.getByRole("button", { name: "Create Project" }).click();
+
+  // Created project card appears at top of mobile Home with clickable pipeline step pills
+  const card = page.locator(".project-card").filter({ hasText: "Mobile Pill Pipeline Test" });
+  await expect(card).toBeVisible();
+  const step3Pill = card.getByRole("button", { name: "03 Replace" });
+  await expect(step3Pill).toBeVisible();
+
+  // Clicking '03 Replace' pill jumps straight into Step 3 of that exact project's pipeline
+  await step3Pill.click();
+  await expect(page.getByRole("heading", { name: /Step 3 · Video Replacement/ })).toBeVisible();
+  const activeProjectPill = page.locator(".project-pipeline-pill.active");
+  await expect(activeProjectPill).toContainText("Mobile Pill Pipeline Test");
+});

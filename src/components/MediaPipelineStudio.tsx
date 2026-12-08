@@ -4,12 +4,14 @@ import {
   ArrowLeft,
   ArrowRight,
   CheckCircle2,
+  Clapperboard,
   Cpu,
   FolderOpen,
   FolderPlus,
   Layers,
   Mic,
   Play,
+  Plus,
   RefreshCw,
   Scissors,
   SkipForward,
@@ -24,6 +26,7 @@ import type {
   DriveMediaFile,
   GoogleFlowConfigStatus,
   InfoelSchedulerStatus,
+  MediaProject,
   PipelineModelSpec,
   PipelineRun,
   PipelineStepId,
@@ -43,11 +46,17 @@ interface MediaPipelineStudioProps {
   canEdit: boolean;
   quotaAllowed?: boolean;
   userEmail?: string;
+  projects?: MediaProject[];
   initialCampaignId?: string;
   initialProjectId?: string;
   initialProjectTitle?: string;
+  initialStep?: PipelineStepId;
+  initialStepNonce?: number;
   initialFolderName?: string;
   returnUrl?: string;
+  onSelectProject?: (projectId: string | undefined, step?: PipelineStepId) => void;
+  onCreateProject?: () => void;
+  onRunChange?: (run: PipelineRun) => void;
   onToast: (message: string) => void;
   onInspectVideo?: (video: { title: string; url: string }) => void;
 }
@@ -56,11 +65,17 @@ export function MediaPipelineStudio({
   canEdit,
   quotaAllowed = true,
   userEmail,
+  projects = [],
   initialCampaignId,
   initialProjectId,
   initialProjectTitle,
+  initialStep,
+  initialStepNonce,
   initialFolderName = "Vision AI Studio",
   returnUrl,
+  onSelectProject,
+  onCreateProject,
+  onRunChange,
   onToast,
   onInspectVideo,
 }: MediaPipelineStudioProps) {
@@ -80,7 +95,20 @@ export function MediaPipelineStudio({
   const [scheduler, setScheduler] = useState<InfoelSchedulerStatus | null>(null);
   const [runs, setRuns] = useState<PipelineRun[]>([]);
   const [activeRun, setActiveRun] = useState<PipelineRun | null>(null);
-  const [activeStep, setActiveStep] = useState<PipelineStepId>("extract");
+  const [activeStep, setActiveStep] = useState<PipelineStepId>(initialStep ?? "extract");
+
+  useEffect(() => {
+    if (initialStep) {
+      setActiveStep(initialStep);
+    }
+  }, [initialStep, initialStepNonce, initialProjectId]);
+
+  const applyActiveRun = (next: PipelineRun | null) => {
+    setActiveRun(next);
+    if (next) {
+      onRunChange?.(next);
+    }
+  };
 
   const [loadingLibrary, setLoadingLibrary] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -134,8 +162,10 @@ export function MediaPipelineStudio({
     setLoadingLibrary(true);
     try {
       const runsRes = await api.getPipelineRuns(initialCampaignId, initialProjectId);
-      setRuns(runsRes.runs);
-      if (!activeRun && runsRes.runs.length > 0) setActiveRun(runsRes.runs[0]);
+      const scopedRuns = initialProjectId
+        ? runsRes.runs.filter((r) => r.projectId === initialProjectId)
+        : runsRes.runs.filter((r) => !r.projectId);
+      setRuns(scopedRuns);
       const [folderRes, modelsRes, veoCfg] = await Promise.all([
         api.getDriveFolders(initialFolderName),
         api.getPipelineModels(),
@@ -153,7 +183,12 @@ export function MediaPipelineStudio({
         setFiles(filesRes.files);
       }
 
-      if (!activeRun && runsRes.runs.length === 0 && canEdit) {
+      if (scopedRuns.length > 0) {
+        applyActiveRun(scopedRuns[0]);
+        if (scopedRuns[0].sourceFileIds.length > 0) {
+          setSelectedFileIds(scopedRuns[0].sourceFileIds);
+        }
+      } else if (canEdit) {
         const created = await api.createPipelineRun({
           title: initialProjectTitle ?? (initialCampaignId ? `Campaign ${initialCampaignId} Media` : "Studio Pipeline"),
           campaignId: initialCampaignId,
@@ -163,7 +198,9 @@ export function MediaPipelineStudio({
           orientation: "portrait",
         });
         setRuns([created.run]);
-        setActiveRun(created.run);
+        applyActiveRun(created.run);
+      } else {
+        applyActiveRun(null);
       }
     } catch (error: any) {
       onToast(error.message || "Could not load OAIFLow Drive & Pipeline Studio.");
@@ -199,7 +236,7 @@ export function MediaPipelineStudio({
       try {
         for (const job of pendingJobs) {
           const res = await api.pollPipelineJob(activeRun.id, job.id);
-          setActiveRun(res.run);
+          applyActiveRun(res.run);
           setRuns((prev) => prev.map((r) => (r.id === res.run.id ? res.run : r)));
           const label = res.job.provider === "google_flow" ? "Google Flow (Veo)" : "InfoelAI";
           if (res.job.status === "ready") {
@@ -235,7 +272,7 @@ export function MediaPipelineStudio({
     if (activeRun && canEdit) {
       try {
         const res = await api.updatePipelineRun(activeRun.id, { sourceFileIds: next });
-        setActiveRun(res.run);
+        applyActiveRun(res.run);
       } catch {
         // keep local selection even if offline
       }
@@ -262,7 +299,7 @@ export function MediaPipelineStudio({
             sourceFileIds: nextSelected,
             folderId: activeFolderId || undefined,
           });
-          setActiveRun(updated.run);
+          applyActiveRun(updated.run);
         } catch {
           // keep local selection if run patch fails
         }
@@ -304,7 +341,7 @@ export function MediaPipelineStudio({
       orientation: "portrait",
       sourceFileIds: selectedFileIds,
     });
-    setActiveRun(created.run);
+    applyActiveRun(created.run);
     setRuns((prev) => [created.run, ...prev]);
     return created.run;
   };
@@ -312,7 +349,7 @@ export function MediaPipelineStudio({
   const handleSkipStep = async (step: PipelineStepId) => {
     const run = await ensureRun();
     const res = await api.updatePipelineRun(run.id, { stepStates: { [step]: "skipped" } });
-    setActiveRun(res.run);
+    applyActiveRun(res.run);
     const idx = STEP_ORDER.findIndex((s) => s.id === step);
     if (idx >= 0 && idx < STEP_ORDER.length - 1) {
       setActiveStep(STEP_ORDER[idx + 1].id);
@@ -452,7 +489,7 @@ export function MediaPipelineStudio({
         setGoogleApiKeyInput("");
         setEditingGoogleKey(false);
       }
-      setActiveRun(res.run);
+      applyActiveRun(res.run);
       setRuns((prev) => prev.map((r) => (r.id === res.run.id ? res.run : r)));
       if (res.file) {
         setFiles((prev) => [res.file!, ...prev.filter((f) => f.id !== res.file!.id)]);
@@ -487,6 +524,44 @@ export function MediaPipelineStudio({
 
   return (
     <div className="pipeline-studio">
+      {/* Project Switcher Pill Bar */}
+      {(projects.length > 0 || onCreateProject) && (
+        <div className="pipeline-project-pills-bar" role="region" aria-label="Pipeline projects">
+          <span className="pipeline-project-pills-label">
+            <Clapperboard size={14} /> Project:
+          </span>
+          <div className="pipeline-project-pills-scroll">
+            {projects.map((proj) => (
+              <button
+                key={proj.id}
+                type="button"
+                className={`project-pipeline-pill ${initialProjectId === proj.id ? "active" : ""}`}
+                onClick={() => onSelectProject?.(proj.id, activeStep)}
+              >
+                <span>{proj.title}</span>
+              </button>
+            ))}
+            <button
+              type="button"
+              className={`project-pipeline-pill ${!initialProjectId ? "active" : ""}`}
+              onClick={() => onSelectProject?.(undefined, activeStep)}
+            >
+              <span>Scratch Studio</span>
+            </button>
+            {canEdit && onCreateProject && (
+              <button
+                type="button"
+                className="project-pipeline-pill create-new"
+                onClick={onCreateProject}
+              >
+                <Plus size={12} />
+                <span>New Project</span>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Top InfoelAI Scheduler & Drive Folder Header */}
       <div className="pipeline-topbar">
         <div className="pipeline-topbar-left">

@@ -63,7 +63,15 @@ function MediaPreview({ run, fileId, label, kind: fallback, files }: {
   );
 }
 
-export function PipelineOutputs({ run, files = [] }: { run: PipelineRun; files?: DriveMediaFile[] }) {
+export function PipelineOutputs({
+  run,
+  files = [],
+  onSelectStage,
+}: {
+  run: PipelineRun;
+  files?: DriveMediaFile[];
+  onSelectStage?: (step: PipelineStepId) => void;
+}) {
   return (
     <section className="pipeline-results" aria-label="Pipeline outputs">
       <h2>Pipeline outputs</h2>
@@ -89,7 +97,18 @@ export function PipelineOutputs({ run, files = [] }: { run: PipelineRun; files?:
             <section key={id} className="pipeline-result">
               <header>
                 <h3>{label}</h3>
-                <span className={`job-pill ${state}`}>{statuses[state]}</span>
+                {onSelectStage ? (
+                  <button
+                    type="button"
+                    className={`job-pill clickable-pill ${state}`}
+                    onClick={() => onSelectStage(id)}
+                    title={`Go to ${label} step`}
+                  >
+                    {statuses[state]} →
+                  </button>
+                ) : (
+                  <span className={`job-pill ${state}`}>{statuses[state]}</span>
+                )}
               </header>
               {job && <p className="pipeline-result-model">{job.model}</p>}
               {job?.error && state === "failed" && <p role="status">{job.error}</p>}
@@ -108,7 +127,15 @@ export function PipelineOutputs({ run, files = [] }: { run: PipelineRun; files?:
   );
 }
 
-export function ProjectPipelineOutputs({ project }: { project: MediaProject }) {
+export function ProjectPipelineOutputs({
+  project,
+  onBackToProjects,
+  onOpenPipeline,
+}: {
+  project: MediaProject;
+  onBackToProjects?: () => void;
+  onOpenPipeline?: (step?: PipelineStepId) => void;
+}) {
   const [runs, setRuns] = useState<PipelineRun[] | null>(null);
   const [runId, setRunId] = useState("");
   const [failed, setFailed] = useState(false);
@@ -141,10 +168,31 @@ export function ProjectPipelineOutputs({ project }: { project: MediaProject }) {
     <section className="project-pipeline">
       <div className="project-pipeline-title">
         <div>
-          <a href="/?tab=projects">All media projects</a>
+          <a
+            href="/?tab=projects"
+            onClick={(e) => {
+              if (onBackToProjects) {
+                e.preventDefault();
+                onBackToProjects();
+              }
+            }}
+          >
+            All media projects
+          </a>
           <h1>{project.title}</h1>
         </div>
-        <a className="btn-secondary" href={`/?tab=pipeline&projectId=${encodeURIComponent(project.id)}`}>Open pipeline</a>
+        <a
+          className="btn-secondary"
+          href={`/?tab=pipeline&projectId=${encodeURIComponent(project.id)}`}
+          onClick={(e) => {
+            if (onOpenPipeline) {
+              e.preventDefault();
+              onOpenPipeline("extract");
+            }
+          }}
+        >
+          Open pipeline
+        </a>
       </div>
       {!!runs && runs.length > 1 && (
         <select className="filter-select" aria-label="Pipeline run" value={run?.id} onChange={(event) => setRunId(event.target.value)}>
@@ -152,7 +200,7 @@ export function ProjectPipelineOutputs({ project }: { project: MediaProject }) {
         </select>
       )}
       {failed && <p role="status">Could not load pipeline outputs.</p>}
-      {!failed && (run ? <PipelineOutputs run={run} /> : <p role="status">{runs ? "This project has no pipeline runs yet." : "Loading pipeline outputs…"}</p>)}
+      {!failed && (run ? <PipelineOutputs run={run} onSelectStage={onOpenPipeline} /> : <p role="status">{runs ? "This project has no pipeline runs yet." : "Loading pipeline outputs…"}</p>)}
     </section>
   );
 }

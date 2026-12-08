@@ -38,12 +38,31 @@ import {
   type OrgInvite,
   type OrgMember,
   type OrgRole,
+  type PipelineRun,
+  type PipelineStepId,
   type ProjectPhaseProgress,
   ProjectPhaseType,
   RequestStage,
   RequestStatus,
   type SessionUser
 } from "./types.ts";
+
+const PIPELINE_STEP_PILLS: { id: PipelineStepId; short: string; label: string }[] = [
+  { id: "extract", short: "01 Extract", label: "Step 1 · Extraction" },
+  { id: "asset_prep", short: "02 Assets", label: "Step 2 · Asset Prep" },
+  { id: "video_gen", short: "03 Replace", label: "Step 3 · Video Replacement" },
+  { id: "lipsync", short: "04 Lip Sync", label: "Step 4 · Audio & Lip Sync" },
+  { id: "postprocess", short: "05 Master", label: "Step 5 · Post Processing" },
+];
+
+function phaseToPipelineStep(phase: string): PipelineStepId {
+  const lower = phase.toLowerCase();
+  if (lower.includes("plan") || lower.includes("script")) return "extract";
+  if (lower.includes("design") || lower.includes("asset") || lower.includes("prep")) return "asset_prep";
+  if (lower.includes("film") || lower.includes("prod") || lower.includes("video")) return "video_gen";
+  if (lower.includes("edit") || lower.includes("audio") || lower.includes("lip")) return "lipsync";
+  return "postprocess";
+}
 
 export function App() {
   const initialQuery = useMemo(() => new URLSearchParams(window.location.search), []);
@@ -64,7 +83,15 @@ export function App() {
   // Core Data
   const [contentRequests, setContentRequests] = useState<ContentRequest[]>([]);
   const [mediaProjects, setMediaProjects] = useState<MediaProject[]>([]);
-  const projectId = initialQuery.get("projectId") || undefined;
+  const [pipelineRuns, setPipelineRuns] = useState<PipelineRun[]>([]);
+  const [selectedProjectId, setSelectedProjectId] = useState<string | undefined>(
+    initialQuery.get("projectId") || undefined
+  );
+  const [selectedPipelineStep, setSelectedPipelineStep] = useState<PipelineStepId | undefined>(
+    (initialQuery.get("step") as PipelineStepId | null) || undefined
+  );
+  const [stepNonce, setStepNonce] = useState(0);
+  const projectId = selectedProjectId;
   const viewedProject = mediaProjects.find((project) => project.id === projectId);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
 
@@ -90,6 +117,60 @@ export function App() {
   const [showNotifications, setShowNotifications] = useState(false);
   const [showProfileMenu, setShowProfileMenu] = useState(false);
   const [showOrgDropdown, setShowOrgDropdown] = useState(false);
+  const [showMobileCreateMenu, setShowMobileCreateMenu] = useState(false);
+
+  const syncBrowserUrl = (
+    tab: "dashboard" | "pipeline" | "projects" | "requests" | "calendar" | "reports" | "team",
+    projId?: string,
+    step?: PipelineStepId
+  ) => {
+    const params = new URLSearchParams();
+    if (tab !== "dashboard") params.set("tab", tab);
+    if (projId) params.set("projectId", projId);
+    if (tab === "pipeline" && step) params.set("step", step);
+    const qs = params.toString();
+    window.history.pushState(null, "", qs ? `/?${qs}` : "/");
+  };
+
+  const navigateTab = (tab: "dashboard" | "pipeline" | "projects" | "requests" | "calendar" | "reports" | "team") => {
+    setActiveTab(tab);
+    if (tab !== "pipeline") {
+      setSelectedProjectId(undefined);
+      syncBrowserUrl(tab);
+    } else {
+      syncBrowserUrl("pipeline", selectedProjectId, selectedPipelineStep);
+    }
+  };
+
+  const openProjectPipeline = (targetProjectId: string | undefined, step: PipelineStepId = "extract") => {
+    setSelectedProjectId(targetProjectId);
+    setSelectedPipelineStep(step);
+    setStepNonce((n) => n + 1);
+    setActiveTab("pipeline");
+    syncBrowserUrl("pipeline", targetProjectId, step);
+  };
+
+  const openProjectOutputs = (targetProjectId: string) => {
+    setSelectedProjectId(targetProjectId);
+    setActiveTab("projects");
+    syncBrowserUrl("projects", targetProjectId);
+  };
+
+  useEffect(() => {
+    const onPopState = () => {
+      const q = new URLSearchParams(window.location.search);
+      const t = q.get("tab");
+      setActiveTab(
+        t === "pipeline" || t === "projects" || t === "requests" || t === "calendar" || t === "reports" || t === "team"
+          ? t
+          : "dashboard"
+      );
+      setSelectedProjectId(q.get("projectId") || undefined);
+      setSelectedPipelineStep((q.get("step") as PipelineStepId | null) || undefined);
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
 
   // Toast / Status Message
   const [toastMessage, setToastMessage] = useState<string | null>(null);
@@ -120,15 +201,17 @@ export function App() {
         setInvites(orgDetails.invites);
       }
 
-      const [requestsRes, projectsRes, notifsRes] = await Promise.all([
+      const [requestsRes, projectsRes, notifsRes, runsRes] = await Promise.all([
         api.getContentRequests({ organizationId: activeOrgId }),
         api.getMediaProjects({ organizationId: activeOrgId }),
-        api.getNotifications()
+        api.getNotifications(),
+        api.getPipelineRuns().catch(() => ({ runs: [] as PipelineRun[] }))
       ]);
 
       setContentRequests(requestsRes.data);
       setMediaProjects(projectsRes.data);
       setNotifications(notifsRes);
+      setPipelineRuns(runsRes.runs);
     } catch (error: any) {
       if (error?.status === 401) {
         setSession(null);
@@ -184,12 +267,14 @@ export function App() {
       setMembers(orgDetails.members);
       setInvites(orgDetails.invites);
 
-      const [requestsRes, projectsRes] = await Promise.all([
+      const [requestsRes, projectsRes, runsRes] = await Promise.all([
         api.getContentRequests({ organizationId: org.id }),
-        api.getMediaProjects({ organizationId: org.id })
+        api.getMediaProjects({ organizationId: org.id }),
+        api.getPipelineRuns().catch(() => ({ runs: [] as PipelineRun[] }))
       ]);
       setContentRequests(requestsRes.data);
       setMediaProjects(projectsRes.data);
+      setPipelineRuns(runsRes.runs);
       showToast(`Switched to ${org.name}`);
     } catch (err) {
       console.error(err);
@@ -335,15 +420,22 @@ export function App() {
     }
   };
 
-  // Helper for Circular Radial SVG
-  const renderCircularMeter = (phase: ProjectPhaseProgress, index: number) => {
+  // Helper for Circular Radial SVG (clickable to jump to corresponding project pipeline step)
+  const renderCircularMeter = (phase: ProjectPhaseProgress, index: number, targetProjectId?: string) => {
     const radius = 24;
     const circumference = 2 * Math.PI * radius;
     const strokeDashoffset = circumference - (phase.percentage / 100) * circumference;
     const colorClass = index === 1 ? "secondary" : index > 1 ? "tertiary" : "";
+    const targetStep = phaseToPipelineStep(phase.phase);
 
     return (
-      <div key={phase.phase} className="radial-meter-item">
+      <button
+        key={phase.phase}
+        type="button"
+        className="radial-meter-item clickable"
+        title={targetProjectId ? `Open ${phase.phase} in pipeline` : phase.phase}
+        onClick={() => targetProjectId && openProjectPipeline(targetProjectId, targetStep)}
+      >
         <div className="radial-svg-wrap">
           <svg className="radial-svg" viewBox="0 0 58 58">
             <circle className="radial-bg-circle" cx="29" cy="29" r={radius} fill="none" strokeWidth="4.5" />
@@ -361,6 +453,48 @@ export function App() {
           <span className="radial-percent-label">{Math.round(phase.percentage)}%</span>
         </div>
         <span className="radial-phase-title">{phase.phase}</span>
+      </button>
+    );
+  };
+
+  const getProjectRun = (projId: string): PipelineRun | undefined =>
+    pipelineRuns.find((r) => r.projectId === projId);
+
+  const getProjectPlayUrl = (project: MediaProject): string | null => {
+    if (project.videoUrl) return project.videoUrl;
+    const run = getProjectRun(project.id);
+    if (!run) return null;
+    const fileId =
+      run.artifacts.finalVideoFileId ||
+      run.artifacts.lipSyncedVideoFileId ||
+      run.artifacts.generatedVideoFileId ||
+      run.sourceFileIds[0];
+    if (!fileId) return null;
+    if (run.importedMedia?.[fileId]) {
+      return `/api/v1/pipeline/runs/${encodeURIComponent(run.id)}/media/${encodeURIComponent(fileId)}`;
+    }
+    return `/api/v1/drive/files/${encodeURIComponent(fileId)}/stream?variant=original`;
+  };
+
+  const renderProjectPipelinePills = (project: MediaProject) => {
+    const run = getProjectRun(project.id);
+    return (
+      <div className="project-step-pills-cluster" role="group" aria-label={`${project.title} pipeline steps`}>
+        {PIPELINE_STEP_PILLS.map((step) => {
+          const status = run?.steps[step.id] ?? "pending";
+          return (
+            <button
+              key={step.id}
+              type="button"
+              className={`project-step-pill status-${status}`}
+              title={`${step.label} (${status}) — Click to open in Pipeline Studio`}
+              onClick={() => openProjectPipeline(project.id, step.id)}
+            >
+              <span>{step.short}</span>
+              {status === "ready" && <CheckCircle2 size={11} />}
+            </button>
+          );
+        })}
       </div>
     );
   };
@@ -429,7 +563,7 @@ export function App() {
 
           <button
             className={`nav-item ${activeTab === "projects" ? "active" : ""}`}
-            onClick={() => setActiveTab("projects")}
+            onClick={() => navigateTab("projects")}
             title="Media Projects"
           >
             <div className="nav-item-icon">
@@ -524,7 +658,7 @@ export function App() {
               </button>
               <button
                 className={`header-tab-btn ${activeTab === "projects" ? "active" : ""}`}
-                onClick={() => setActiveTab("projects")}
+                onClick={() => navigateTab("projects")}
               >
                 Projects
               </button>
@@ -619,12 +753,98 @@ export function App() {
               )}
             </div>
 
-            {/* Quick Actions */}
+            {/* Quick Actions (Desktop button + Mobile multi-action menu) */}
             {canEdit && (
-              <button className="btn-primary header-new-project-btn" onClick={() => setShowNewProjectModal(true)}>
-                <Plus size={15} />
-                <span className="new-project-label">New Project</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  className="btn-primary header-new-project-btn desktop-only-create"
+                  onClick={() => setShowNewProjectModal(true)}
+                >
+                  <Plus size={15} />
+                  <span className="new-project-label">New Project</span>
+                </button>
+
+                <div className="mobile-create-menu-wrap" style={{ position: "relative" }}>
+                  <button
+                    type="button"
+                    className="btn-primary mobile-create-trigger-btn"
+                    aria-label="Quick actions"
+                    onClick={() => {
+                      setShowMobileCreateMenu((v) => !v);
+                      setShowProfileMenu(false);
+                      setShowNotifications(false);
+                    }}
+                  >
+                    <Plus size={15} />
+                    <span>Actions</span>
+                  </button>
+
+                  {showMobileCreateMenu && (
+                    <div className="profile-menu-dropdown mobile-actions-dropdown">
+                      <div className="profile-menu-header">
+                        <strong style={{ fontSize: "12px", display: "block" }}>Create & Run</strong>
+                      </div>
+                      <button
+                        type="button"
+                        className="menu-item-btn"
+                        onClick={() => {
+                          setShowMobileCreateMenu(false);
+                          setEditingProject(null);
+                          setShowNewProjectModal(true);
+                        }}
+                      >
+                        <Clapperboard size={14} />
+                        <span>New Media Project</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="menu-item-btn"
+                        onClick={() => {
+                          setShowMobileCreateMenu(false);
+                          openProjectPipeline(selectedProjectId, "extract");
+                        }}
+                      >
+                        <Sparkles size={14} />
+                        <span>Open AI Pipeline & Upload Media</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="menu-item-btn"
+                        onClick={() => {
+                          setShowMobileCreateMenu(false);
+                          setShowNewRequestModal(true);
+                        }}
+                      >
+                        <Inbox size={14} />
+                        <span>New Content Request</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="menu-item-btn"
+                        onClick={() => {
+                          setShowMobileCreateMenu(false);
+                          setShowOrgModal(true);
+                        }}
+                      >
+                        <Plus size={14} />
+                        <span>Create New Organization</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="menu-item-btn"
+                        onClick={() => {
+                          setShowMobileCreateMenu(false);
+                          setShowJoinOrgModal(true);
+                        }}
+                      >
+                        <UserPlus size={14} />
+                        <span>Join Organization (Invite Code)</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </>
             )}
 
             {/* Notifications Bell */}
@@ -716,8 +936,53 @@ export function App() {
                           <span className={`org-badge-role ${org.role}`}>{org.role}</span>
                         </button>
                       ))}
+                      <button
+                        type="button"
+                        className="menu-item-btn"
+                        onClick={() => {
+                          setShowProfileMenu(false);
+                          setShowOrgModal(true);
+                        }}
+                      >
+                        <Plus size={14} />
+                        <span>Create New Organization</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="menu-item-btn"
+                        onClick={() => {
+                          setShowProfileMenu(false);
+                          setShowJoinOrgModal(true);
+                        }}
+                      >
+                        <UserPlus size={14} />
+                        <span>Join with Invite Code</span>
+                      </button>
                     </div>
                   )}
+
+                  <button
+                    type="button"
+                    className="menu-item-btn mobile-only-menu-item"
+                    onClick={() => {
+                      setShowProfileMenu(false);
+                      navigateTab("calendar");
+                    }}
+                  >
+                    <CalendarIcon size={14} />
+                    <span>Production Calendar</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="menu-item-btn mobile-only-menu-item"
+                    onClick={() => {
+                      setShowProfileMenu(false);
+                      navigateTab("reports");
+                    }}
+                  >
+                    <BarChart3 size={14} />
+                    <span>Analytics & Reports</span>
+                  </button>
 
                   <button
                     type="button"
@@ -881,6 +1146,58 @@ export function App() {
 
             {/* 3. Media Projects Grid (Main Workspace) */}
             <main className="main-workspace">
+              {/* Mobile Quick Actions & Search Bar */}
+              <div className="mobile-quick-bar">
+                <div className="mobile-quick-actions-row">
+                  {canEdit && (
+                    <>
+                      <button
+                        type="button"
+                        className="btn-primary"
+                        onClick={() => {
+                          setEditingProject(null);
+                          setShowNewProjectModal(true);
+                        }}
+                      >
+                        <Plus size={14} />
+                        <span>New Project</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        onClick={() => setShowNewRequestModal(true)}
+                      >
+                        <Inbox size={14} />
+                        <span>New Request</span>
+                      </button>
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={() => openProjectPipeline(mediaProjects[0]?.id, "extract")}
+                  >
+                    <Sparkles size={14} />
+                    <span>AI Pipeline</span>
+                  </button>
+                </div>
+                <div className="mobile-search-row">
+                  <Search size={14} className="mobile-search-icon" />
+                  <input
+                    type="text"
+                    className="search-input mobile-search-input"
+                    placeholder="Search projects, requests, teams..."
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                  />
+                  {searchQuery && (
+                    <button type="button" className="icon-btn" onClick={() => setSearchQuery("")}>
+                      <X size={13} />
+                    </button>
+                  )}
+                </div>
+              </div>
+
               <div className="workspace-controls-bar">
                 <div className="workspace-heading-block">
                   <h1>Media Projects</h1>
@@ -986,27 +1303,35 @@ export function App() {
 
                           <button
                             className="play-center-btn"
-                            onClick={() =>
-                              setPlayingVideo({
-                                title: project.title,
-                                url:
-                                  project.videoUrl ||
-                                  "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4"
-                              })
-                            }
-                            title="Play Video Preview"
+                            onClick={() => {
+                              const playUrl = getProjectPlayUrl(project);
+                              if (playUrl) {
+                                setPlayingVideo({ title: project.title, url: playUrl });
+                              } else {
+                                openProjectPipeline(project.id, "extract");
+                              }
+                            }}
+                            title={getProjectPlayUrl(project) ? "Play Video Preview" : "Open Project Pipeline"}
                           >
                             <Play size={18} fill="currentColor" />
                           </button>
 
-                          <div className="thumbnail-title-overlay">{project.title}</div>
+                          <button
+                            type="button"
+                            className="thumbnail-title-overlay clickable-title"
+                            onClick={() => openProjectPipeline(project.id, "extract")}
+                          >
+                            {project.title}
+                          </button>
                         </div>
                       </div>
 
-                      {/* Project Body & Circular Radial Progress Indicators */}
+                      {/* Project Body & Pipeline Step Pills */}
                       <div className="project-body">
+                        {renderProjectPipelinePills(project)}
+
                         <div className="circular-progress-cluster">
-                          {project.phases.map((phase, idx) => renderCircularMeter(phase, idx))}
+                          {project.phases.map((phase, idx) => renderCircularMeter(phase, idx, project.id))}
                         </div>
 
                         {/* Card Footer */}
@@ -1022,7 +1347,25 @@ export function App() {
                           </div>
                         </div>
 
-                        <a className="action-btn-sm project-output-link" href={`/?tab=projects&projectId=${encodeURIComponent(project.id)}`}>Pipeline outputs</a>
+                        <div className="project-primary-links">
+                          <button
+                            type="button"
+                            className="action-btn-sm project-open-pipeline-btn"
+                            onClick={() => openProjectPipeline(project.id, "extract")}
+                          >
+                            <Sparkles size={12} /> Open pipeline
+                          </button>
+                          <a
+                            className="action-btn-sm project-output-link"
+                            href={`/?tab=projects&projectId=${encodeURIComponent(project.id)}`}
+                            onClick={(e) => {
+                              e.preventDefault();
+                              openProjectOutputs(project.id);
+                            }}
+                          >
+                            Pipeline outputs
+                          </a>
+                        </div>
                         {/* Card Action Toolbar */}
                         {canEdit && (
                           <div className="project-card-actions">
@@ -1065,7 +1408,12 @@ export function App() {
         {activeTab === "projects" && viewedProject && (
           <div className="workspace-container">
             <main className="main-workspace" style={{ width: "100%" }}>
-              <ProjectPipelineOutputs key={viewedProject.id} project={viewedProject} />
+              <ProjectPipelineOutputs
+                key={viewedProject.id}
+                project={viewedProject}
+                onBackToProjects={() => navigateTab("projects")}
+                onOpenPipeline={(step) => openProjectPipeline(viewedProject.id, step ?? "extract")}
+              />
             </main>
           </div>
         )}
@@ -1103,23 +1451,30 @@ export function App() {
                         </span>
                         <button
                           className="play-center-btn"
-                          onClick={() =>
-                            setPlayingVideo({
-                              title: project.title,
-                              url:
-                                project.videoUrl ||
-                                "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4"
-                            })
-                          }
+                          onClick={() => {
+                            const playUrl = getProjectPlayUrl(project);
+                            if (playUrl) {
+                              setPlayingVideo({ title: project.title, url: playUrl });
+                            } else {
+                              openProjectPipeline(project.id, "extract");
+                            }
+                          }}
                         >
                           <Play size={18} fill="currentColor" />
                         </button>
-                        <div className="thumbnail-title-overlay">{project.title}</div>
+                        <button
+                          type="button"
+                          className="thumbnail-title-overlay clickable-title"
+                          onClick={() => openProjectPipeline(project.id, "extract")}
+                        >
+                          {project.title}
+                        </button>
                       </div>
                     </div>
                     <div className="project-body">
+                      {renderProjectPipelinePills(project)}
                       <div className="circular-progress-cluster">
-                        {project.phases.map((phase, idx) => renderCircularMeter(phase, idx))}
+                        {project.phases.map((phase, idx) => renderCircularMeter(phase, idx, project.id))}
                       </div>
                       <div className="project-card-footer">
                         <div className="footer-meta-line">
@@ -1129,7 +1484,25 @@ export function App() {
                           </span>
                         </div>
                       </div>
-                      <a className="action-btn-sm project-output-link" href={`/?tab=projects&projectId=${encodeURIComponent(project.id)}`}>Pipeline outputs</a>
+                      <div className="project-primary-links">
+                        <button
+                          type="button"
+                          className="action-btn-sm project-open-pipeline-btn"
+                          onClick={() => openProjectPipeline(project.id, "extract")}
+                        >
+                          <Sparkles size={12} /> Open pipeline
+                        </button>
+                        <a
+                          className="action-btn-sm project-output-link"
+                          href={`/?tab=projects&projectId=${encodeURIComponent(project.id)}`}
+                          onClick={(e) => {
+                            e.preventDefault();
+                            openProjectOutputs(project.id);
+                          }}
+                        >
+                          Pipeline outputs
+                        </a>
+                      </div>
                       {canEdit && (
                         <div className="project-card-actions">
                           <button className="action-btn-sm" onClick={() => setProgressModalProject(project)}>
@@ -1312,17 +1685,32 @@ export function App() {
         )}
 
         {/* Alternate Tab: Team & Roles View */}
-        {activeTab === "pipeline" && (!projectId || viewedProject) && (
+        {activeTab === "pipeline" && (!projectId || viewedProject || mediaProjects.length === 0) && (
           <div className="workspace-container pipeline-container">
             <MediaPipelineStudio
               canEdit={canEdit}
               quotaAllowed={session?.quotaAllowed ?? true}
               userEmail={session?.email}
+              projects={filteredProjects.length > 0 ? filteredProjects : mediaProjects}
               initialCampaignId={initialQuery.get("campaignId") || undefined}
               initialProjectId={viewedProject?.id}
               initialProjectTitle={viewedProject?.title}
+              initialStep={selectedPipelineStep}
+              initialStepNonce={stepNonce}
               initialFolderName={initialQuery.get("folder") || "Vision AI Studio"}
               returnUrl={initialQuery.get("returnUrl") || undefined}
+              onSelectProject={(projId, step) => openProjectPipeline(projId, step ?? selectedPipelineStep ?? "extract")}
+              onCreateProject={() => {
+                setEditingProject(null);
+                setShowNewProjectModal(true);
+              }}
+              onRunChange={(updatedRun) => {
+                setPipelineRuns((prev) =>
+                  prev.some((r) => r.id === updatedRun.id)
+                    ? prev.map((r) => (r.id === updatedRun.id ? updatedRun : r))
+                    : [updatedRun, ...prev]
+                );
+              }}
               onToast={showToast}
               onInspectVideo={(video) => setPlayingVideo(video)}
             />
@@ -1491,7 +1879,7 @@ export function App() {
           <button
             type="button"
             className={`mobile-nav-btn ${activeTab === "dashboard" ? "active" : ""}`}
-            onClick={() => setActiveTab("dashboard")}
+            onClick={() => navigateTab("dashboard")}
           >
             <LayoutGrid size={18} />
             <span>Home</span>
@@ -1499,7 +1887,7 @@ export function App() {
           <button
             type="button"
             className={`mobile-nav-btn ${activeTab === "pipeline" ? "active" : ""}`}
-            onClick={() => setActiveTab("pipeline")}
+            onClick={() => navigateTab("pipeline")}
           >
             <Sparkles size={18} />
             <span>Pipeline</span>
@@ -1507,7 +1895,7 @@ export function App() {
           <button
             type="button"
             className={`mobile-nav-btn ${activeTab === "projects" ? "active" : ""}`}
-            onClick={() => setActiveTab("projects")}
+            onClick={() => navigateTab("projects")}
           >
             <Clapperboard size={18} />
             <span>Projects</span>
@@ -1515,7 +1903,7 @@ export function App() {
           <button
             type="button"
             className={`mobile-nav-btn ${activeTab === "requests" ? "active" : ""}`}
-            onClick={() => setActiveTab("requests")}
+            onClick={() => navigateTab("requests")}
           >
             <Inbox size={18} />
             <span>Requests</span>
@@ -1523,7 +1911,7 @@ export function App() {
           <button
             type="button"
             className={`mobile-nav-btn ${activeTab === "team" ? "active" : ""}`}
-            onClick={() => setActiveTab("team")}
+            onClick={() => navigateTab("team")}
           >
             <Users size={18} />
             <span>Team</span>
@@ -1585,12 +1973,25 @@ export function App() {
                 setMediaProjects((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
                 showToast(`Updated "${updated.title}"`);
               } else if (currentOrg) {
+                const { coverFileId, coverFolderId, coverOrientation, ...projectPayload } = data;
                 const created = await api.createMediaProject({
-                  ...data,
+                  ...projectPayload,
                   organizationId: currentOrg.id
                 });
                 setMediaProjects((prev) => [created, ...prev]);
-                showToast(`Created project "${created.title}"`);
+                try {
+                  const initRun = await api.createPipelineRun({
+                    title: created.title,
+                    projectId: created.id,
+                    folderId: coverFolderId || undefined,
+                    orientation: coverOrientation === "landscape" ? "landscape" : "portrait",
+                    sourceFileIds: coverFileId ? [coverFileId] : [],
+                  });
+                  setPipelineRuns((prev) => [initRun.run, ...prev]);
+                } catch {
+                  // Project remains usable even if initial pipeline creation is deferred
+                }
+                showToast(`Created project "${created.title}" — click any step pill to run its pipeline`);
               }
               setShowNewProjectModal(false);
               setEditingProject(null);
@@ -1790,6 +2191,9 @@ function MediaProjectModal({
   const [thumbnailUrl, setThumbnailUrl] = useState(editingProject?.thumbnailUrl || "");
   const [videoUrl, setVideoUrl] = useState(editingProject?.videoUrl || "");
   const [coverFilename, setCoverFilename] = useState<string | undefined>(undefined);
+  const [coverFileId, setCoverFileId] = useState<string | undefined>(undefined);
+  const [coverFolderId, setCoverFolderId] = useState<string | null | undefined>(undefined);
+  const [coverOrientation, setCoverOrientation] = useState<"landscape" | "portrait" | "square" | undefined>(undefined);
   const [assignedTeam, setAssignedTeam] = useState(editingProject?.assignedTeam || "Team Alpha");
   const [dueDate, setDueDate] = useState(editingProject ? editingProject.dueDate.slice(0, 10) : "2026-11-15");
   const [isPublic, setIsPublic] = useState(editingProject ? editingProject.isPublic : true);
@@ -1823,7 +2227,10 @@ function MediaProjectModal({
               onSubmit({
                 title,
                 ...(thumbnailUrl ? { thumbnailUrl } : {}),
-                ...(videoUrl ? { videoUrl } : {})
+                ...(videoUrl ? { videoUrl } : {}),
+                ...(coverFileId ? { coverFileId } : {}),
+                ...(coverFolderId ? { coverFolderId } : {}),
+                ...(coverOrientation ? { coverOrientation } : {}),
               });
               return;
             }
@@ -1858,11 +2265,14 @@ function MediaProjectModal({
             <div className="form-group">
               <label className="form-label">Cover (Optional · OAIFLow Drive)</label>
               <OaiflowFileControl
-                value={{ thumbnailUrl, videoUrl, filename: coverFilename }}
+                value={{ thumbnailUrl, videoUrl, filename: coverFilename, fileId: coverFileId, folderId: coverFolderId, orientation: coverOrientation }}
                 onChange={(next) => {
                   setThumbnailUrl(next.thumbnailUrl);
                   setVideoUrl(next.videoUrl);
                   setCoverFilename(next.filename);
+                  setCoverFileId(next.fileId);
+                  setCoverFolderId(next.folderId);
+                  setCoverOrientation(next.orientation);
                 }}
               />
             </div>

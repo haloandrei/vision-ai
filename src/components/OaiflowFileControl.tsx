@@ -8,6 +8,9 @@ export interface OaiflowCoverValue {
   thumbnailUrl: string;
   videoUrl: string;
   filename?: string;
+  fileId?: string;
+  folderId?: string | null;
+  orientation?: "landscape" | "portrait" | "square";
 }
 
 export function OaiflowFileControl({
@@ -61,6 +64,9 @@ export function OaiflowFileControl({
       thumbnailUrl: file.kind === "video" ? file.posterUrl : file.streamUrl,
       videoUrl: file.kind === "video" ? file.streamUrl : "",
       filename: file.filename,
+      fileId: file.id,
+      folderId: file.folderId,
+      orientation: file.orientation,
     });
     setPickerOpen(false);
   };

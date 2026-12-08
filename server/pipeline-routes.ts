@@ -401,7 +401,7 @@ export function registerPipelineRoutes(
         if (projectId || campaignId) {
           return (!campaignId || run.campaignId === campaignId) && (!projectId || run.projectId === projectId);
         }
-        return !run.ownerUserId || run.ownerUserId === user.id;
+        return Boolean(run.projectId) || !run.ownerUserId || run.ownerUserId === user.id;
       })
       .sort((a, b) => {
         const aOwn = a.ownerUserId === user.id ? 1 : 0;
