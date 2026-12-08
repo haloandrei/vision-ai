@@ -550,11 +550,17 @@ export function MediaPipelineStudio({
         setFiles((prev) => [res.file!, ...prev.filter((f) => f.id !== res.file!.id)]);
       }
       const providerName = step === "video_gen" && videoProvider === "google_flow" ? "Google Flow (Veo)" : "InfoelAI GPU queue";
-      onToast(
-        res.job.status === "waiting_gpu"
-          ? `Added ${model} to unified GPU queue — waiting for GPU`
-          : `Queued ${model} on ${providerName} (${res.job.status})`
-      );
+      if (res.job.status === "failed") {
+        const failMsg = res.job.error || `Could not run ${model} on ${providerName}`;
+        setStepError(failMsg);
+        onToast(failMsg);
+      } else {
+        onToast(
+          res.job.status === "waiting_gpu"
+            ? `Added ${model} to unified GPU queue — waiting for GPU`
+            : `Queued ${model} on ${providerName} (${res.job.status})`
+        );
+      }
     } catch (error: any) {
       const msg = error.message || "Failed to queue pipeline job";
       setStepError(msg);

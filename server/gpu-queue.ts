@@ -69,17 +69,19 @@ function assignArtifact(
 
 function isTransientBusyError(error: unknown): boolean {
   if (error instanceof PipelineServiceError) {
+    if (error.code === "MODEL_UNAVAILABLE" || error.code === "MODEL_UNSUPPORTED") {
+      return false;
+    }
     return (
       error.status === 429 ||
-      error.status === 503 ||
       error.status === 502 ||
       error.code === "RATE_LIMITED" ||
-      error.code === "WORKER_UNAVAILABLE" ||
-      error.code === "MODEL_UNSUPPORTED"
+      error.code === "QUEUE_FULL" ||
+      error.code === "WORKER_UNAVAILABLE"
     );
   }
   if (error instanceof Error) {
-    return /timeout|ECONNREFUSED|ECONNRESET|fetch failed|busy|queue_full|503|429/i.test(error.message);
+    return /timeout|ECONNREFUSED|ECONNRESET|fetch failed|busy|queue_full|429/i.test(error.message);
   }
   return false;
 }

@@ -411,11 +411,25 @@ function mapOaiflowSchedulerError(status: number, rawCode: string, model: string
       `The InfoelAI scheduler does not accept ${model} pipeline jobs yet.`
     );
   }
-  if (status === 503 || rawCode === "worker_unavailable" || rawCode === "model_unavailable") {
+  if (rawCode === "model_unavailable") {
+    return new PipelineServiceError(
+      503,
+      "MODEL_UNAVAILABLE",
+      `Model "${model}" is not installed or enabled on the InfoelAI worker yet. Skip this optional step or choose an installed model (FLUX.2, Wan 2.2, or Google Flow Veo).`
+    );
+  }
+  if (rawCode === "queue_full") {
+    return new PipelineServiceError(
+      503,
+      "QUEUE_FULL",
+      "The InfoelAI scheduler queue is currently full."
+    );
+  }
+  if (status === 503 || rawCode === "worker_unavailable") {
     return new PipelineServiceError(
       503,
       "WORKER_UNAVAILABLE",
-      `The InfoelAI GPU worker or model (${model}) is currently offline or unavailable.`
+      `The InfoelAI GPU worker is currently busy or offline.`
     );
   }
   return new PipelineServiceError(

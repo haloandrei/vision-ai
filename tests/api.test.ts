@@ -608,8 +608,11 @@ describe("OAIFLow Drive Media Library & 5-Step InfoelAI Pipeline", () => {
         return new Response(JSON.stringify({ folders: [{ id: "halo-folder", name: "Vision AI Studio", parentId: null, createdAt: "", updatedAt: "" }] }), { status: 200 });
       }
       if (target.endsWith("/v1/infoel-ai/pipeline")) {
-        submittedToScheduler++;
         const body = JSON.parse(String(init?.body ?? "{}"));
+        if (body.model === "dwpose") {
+          return new Response(JSON.stringify({ error: "model_unavailable" }), { status: 503 });
+        }
+        submittedToScheduler++;
         return new Response(JSON.stringify({ id: `remote-job-${submittedToScheduler}`, status: "queued", model: body.model, kind: "video" }), { status: 202 });
       }
       return new Response(JSON.stringify({ error: "unexpected" }), { status: 500 });
@@ -685,6 +688,19 @@ describe("OAIFLow Drive Media Library & 5-Step InfoelAI Pipeline", () => {
         .expect(200);
       expect(afterSnap.body.items.some((i: any) => i.id === j1.body.job.id && i.status === "queued")).toBe(true);
       expect(afterSnap.body.items.some((i: any) => i.id === j2.body.job.id)).toBe(false);
+
+      // An uninstalled model (model_unavailable) must fail immediately with a clear reason, not stall in waiting_gpu
+      // First clear j1 from dispatched state so the queue tries dispatching dwpose right away
+      await store.update((draft) => {
+        draft.gpuQueue = [];
+      });
+      const unavail = await request(qApp)
+        .post("/api/v1/pipeline/runs/pipe-gpuq/execute")
+        .set("Cookie", "oaiflow_access_token=halo_tok")
+        .send({ step: "extract", model: "dwpose", sourceFileId: "clip-1" })
+        .expect(202);
+      expect(unavail.body.job.status).toBe("failed");
+      expect(unavail.body.job.error).toContain("not installed or enabled");
     } finally {
       globalThis.fetch = origFetch;
       if (prevBypass === undefined) delete process.env.DEV_BYPASS_AUTH;
