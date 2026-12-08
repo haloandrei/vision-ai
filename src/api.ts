@@ -20,6 +20,7 @@ import type {
   PipelineStepStatus,
   ProjectPhaseProgress,
   SessionUser,
+  UnifiedGpuQueueSnapshot,
   VideoGenProvider
 } from "./types.ts";
 
@@ -396,5 +397,15 @@ export const api = {
   async pollPipelineJob(runId: string, jobId: string, assetRole?: "avatar" | "background"): Promise<{ run: PipelineRun; job: PipelineJobRecord }> {
     const query = assetRole ? `?assetRole=${assetRole}` : "";
     return request(`/api/v1/pipeline/runs/${runId}/jobs/${jobId}${query}`);
+  },
+
+  async getGpuQueue(): Promise<UnifiedGpuQueueSnapshot> {
+    return request("/api/v1/pipeline/queue");
+  },
+
+  async cancelGpuQueueJob(jobId: string): Promise<{ ok: boolean; run?: PipelineRun; queue: UnifiedGpuQueueSnapshot }> {
+    return request(`/api/v1/pipeline/queue/${encodeURIComponent(jobId)}`, {
+      method: "DELETE"
+    });
   }
 };

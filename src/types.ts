@@ -177,6 +177,7 @@ export type PipelineStepId =
 export type PipelineStepStatus =
   | "pending"
   | "skipped"
+  | "waiting_gpu"
   | "queued"
   | "running"
   | "ready"
@@ -205,14 +206,53 @@ export interface PipelineJobRecord {
   id: string;
   step: PipelineStepId;
   model: string;
-  status: "queued" | "running" | "ready" | "failed";
+  status: "waiting_gpu" | "queued" | "running" | "ready" | "failed";
   fileId?: string;
   assetRole?: "avatar" | "background";
   provider?: "external" | "google_flow";
   externalOperationName?: string;
+  remoteJobId?: string;
+  queuePosition?: number;
+  waitingReason?: string;
   error?: string;
   createdAt: string;
   finishedAt?: string | null;
+}
+
+export interface GpuQueueJobItem {
+  id: string;
+  source: "codex" | "vision-ai" | "media" | "google_flow";
+  status: "running" | "queued" | "waiting_gpu" | "ready" | "failed";
+  position: number;
+  model: string;
+  label: string;
+  step?: PipelineStepId;
+  runId?: string;
+  projectId?: string;
+  projectTitle?: string;
+  ownerEmail?: string;
+  waitingReason?: string;
+  enqueuedAt: string;
+  startedAt?: string | null;
+  finishedAt?: string | null;
+  error?: string;
+  cancellable?: boolean;
+}
+
+export interface UnifiedGpuQueueSnapshot {
+  gpu: {
+    online: boolean;
+    busy: boolean;
+    activeSource: "codex" | "vision-ai" | "media" | "system" | null;
+    activeModel: string | null;
+    activeLabel: string | null;
+    activeStartedAt: string | null;
+    codexWaitingCount: number;
+    visionAiWaitingCount: number;
+    totalPending: number;
+  };
+  items: GpuQueueJobItem[];
+  updatedAt: string;
 }
 
 export interface PipelineRun {

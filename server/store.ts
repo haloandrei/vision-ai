@@ -24,6 +24,7 @@ export class JsonStore {
         mediaProjects: stored.mediaProjects ?? clone(seedData.mediaProjects),
         notifications: stored.notifications ?? clone(seedData.notifications),
         pipelineRuns: stored.pipelineRuns ?? clone(seedData.pipelineRuns),
+        gpuQueue: stored.gpuQueue ?? clone(seedData.gpuQueue),
         devDriveFolders: stored.devDriveFolders ?? clone(seedData.devDriveFolders),
         devDriveFiles: stored.devDriveFiles ?? clone(seedData.devDriveFiles)
       };

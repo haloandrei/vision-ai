@@ -11,6 +11,7 @@ import type {
   PipelineStepId,
 } from "../src/types.ts";
 import type { RequestPrincipal } from "./auth.ts";
+import { UnifiedGpuQueueManager } from "./gpu-queue.ts";
 import {
   getGoogleFlowConfigStatus,
   pollGoogleVeoJob,
@@ -33,7 +34,6 @@ import {
   PipelineServiceError,
   pollInfoelSchedulerJob,
   streamDriveFile,
-  submitToInfoelScheduler,
   uploadDriveFile,
 } from "./oaiflow-media.ts";
 import { SOTA_PIPELINE_MODELS } from "./pipeline-models.ts";
@@ -76,7 +76,7 @@ const patchRunSchema = z.object({
       audioFileId: z.string().optional(),
     })
     .optional(),
-  stepStates: z.partialRecord(stepEnum, z.enum(["pending", "skipped", "queued", "running", "ready", "failed"])).optional(),
+  stepStates: z.partialRecord(stepEnum, z.enum(["pending", "skipped", "waiting_gpu", "queued", "running", "ready", "failed"])).optional(),
 });
 
 const googleFlowKeySchema = z.object({
@@ -142,9 +142,11 @@ export function registerPipelineRoutes(
     requireRoles: (...roles: ("admin" | "associate" | "viewer")[]) => any;
     asyncRoute: (handler: (req: Request, res: Response) => Promise<unknown>) => any;
     canViewProject: (project: MediaProject, user: RequestPrincipal) => boolean;
+    gpuQueue?: UnifiedGpuQueueManager;
   },
 ) {
   const { requireRoles, asyncRoute, canViewProject } = options;
+  const gpuQueue = options.gpuQueue ?? new UnifiedGpuQueueManager(store);
   const mediaRoot = resolve(dirname(store.filePath), "pipeline-media");
   const mediaId = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,119}$/;
   const mediaTypes = new Set(["video/mp4", "video/webm", "image/png", "image/jpeg", "image/webp", "audio/wav", "audio/mpeg", "audio/mp4"]);
@@ -207,6 +209,35 @@ export function registerPipelineRoutes(
       const { apiKey } = googleFlowKeySchema.parse(req.body ?? {});
       const status = await saveGoogleFlowApiKey(store.filePath, apiKey);
       res.json(status);
+    }),
+  );
+
+  api.get(
+    "/pipeline/queue",
+    asyncRoute(async (_req, res) => {
+      const user = res.locals.principal as RequestPrincipal;
+      await gpuQueue.refreshRemoteGpu();
+      res.json(gpuQueue.getSnapshot(user.currentOrgId));
+    }),
+  );
+
+  api.get(
+    "/pipeline/queue/stream",
+    asyncRoute(async (_req, res) => {
+      const user = res.locals.principal as RequestPrincipal;
+      await gpuQueue.refreshRemoteGpu();
+      gpuQueue.subscribe(user.currentOrgId, res);
+    }),
+  );
+
+  api.delete(
+    "/pipeline/queue/:jobId",
+    requireRoles("admin", "associate"),
+    asyncRoute(async (req, res) => {
+      const user = res.locals.principal as RequestPrincipal;
+      const jobId = String(req.params.jobId);
+      const result = await gpuQueue.cancelWaitingJob(jobId, user.currentOrgId);
+      res.json({ ...result, queue: gpuQueue.getSnapshot(user.currentOrgId) });
     }),
   );
 
@@ -659,19 +690,11 @@ export function registerPipelineRoutes(
             ? existing.folderId
             : undefined;
 
-      let effectiveFolderId = requestedFolderId;
-      if (!effectiveFolderId) {
-        effectiveFolderId = (await ensureDriveFolder(token, existing.folderName || DEFAULT_FOLDER_NAME)).id;
-      }
-
-      const buildSchedulerPayload = (folderId?: string) => ({
-        step: input.step,
-        model: input.model,
+      const schedulerPayload = {
         prompt: input.prompt,
         negativePrompt: input.negativePrompt,
         aspectRatio,
         durationSeconds: input.durationSeconds,
-        folderId,
         sourceFileId: resolvedSourceFileId,
         startImageFileId: input.startImageFileId ?? existing.artifacts.avatarFileId ?? existing.artifacts.backgroundFileId,
         poseFileId: input.poseFileId ?? existing.artifacts.poseFileId,
@@ -689,43 +712,36 @@ export function registerPipelineRoutes(
         upscaleFactor: input.upscaleFactor,
         ttsText: input.ttsText,
         ttsLanguage: input.ttsLanguage,
-      });
-
-      let submitted: Awaited<ReturnType<typeof submitToInfoelScheduler>>;
-      try {
-        submitted = await submitToInfoelScheduler(token, buildSchedulerPayload(effectiveFolderId));
-      } catch (err) {
-        if (err instanceof PipelineServiceError && err.code === "DRIVE_FOLDER_NOT_FOUND") {
-          const ownFolder = await ensureDriveFolder(token, existing.folderName || DEFAULT_FOLDER_NAME);
-          effectiveFolderId = ownFolder.id;
-          submitted = await submitToInfoelScheduler(token, buildSchedulerPayload(effectiveFolderId));
-        } else {
-          throw err;
-        }
-      }
-
-      const job: PipelineJobRecord = {
-        id: submitted.id,
-        step: input.step,
-        model: submitted.model || input.model,
-        assetRole: input.assetRole,
-        status: submitted.status === "running" ? "running" : "queued",
-        createdAt: new Date().toISOString(),
       };
-      let updated: PipelineRun | undefined;
-      await store.update((draft) => {
-        const run = draft.pipelineRuns.find((r) => r.id === runId)!;
-        if (effectiveFolderId) run.folderId = effectiveFolderId;
-        if (resolvedSourceFileId && !run.sourceFileIds.includes(resolvedSourceFileId)) {
-          run.sourceFileIds = [resolvedSourceFileId, ...run.sourceFileIds];
-        }
-        run.steps[input.step] = job.status;
-        if (input.step === "lipsync" && input.audioFileId) run.artifacts.audioFileId = input.audioFileId;
-        run.jobs.unshift(job);
-        run.updatedAt = new Date().toISOString();
-        updated = structuredClone(run);
+
+      const projectTitle =
+        (existing.projectId &&
+          store.snapshot().mediaProjects.find((p) => p.id === existing.projectId)?.title) ||
+        existing.title;
+
+      const enqueued = await gpuQueue.enqueueJob({
+        organizationId: existing.organizationId,
+        runId,
+        projectId: existing.projectId,
+        projectTitle,
+        ownerUserId: user.id,
+        ownerEmail: user.email,
+        step: input.step,
+        model: input.model,
+        assetRole: input.assetRole,
+        folderId: requestedFolderId,
+        folderName: existing.folderName || DEFAULT_FOLDER_NAME,
+        payload: schedulerPayload,
+        token,
+        sourceFileId: resolvedSourceFileId,
+        audioFileId: input.audioFileId,
       });
-      return res.status(202).json({ run: updated, job });
+
+      return res.status(202).json({
+        run: enqueued.run,
+        job: enqueued.job,
+        queue: gpuQueue.getSnapshot(existing.organizationId),
+      });
     }),
   );
 
@@ -823,7 +839,14 @@ export function registerPipelineRoutes(
       if (!token) {
         return res.status(401).json({ error: { code: "OAIFLOW_TOKEN_REQUIRED", message: "Sign in via OAIFLow to check job status." } });
       }
-      const remote = await pollInfoelSchedulerJob(token, jobId);
+      if (existingJob.status === "waiting_gpu") {
+        gpuQueue.setToken(existingJob.id, token);
+        await gpuQueue.tick();
+        const refreshedRun = visibleRun(runId, res.locals.principal) ?? runSnapshot;
+        const refreshedJob = refreshedRun.jobs.find((j) => j.id === jobId) ?? existingJob;
+        return res.json({ run: refreshedRun, job: refreshedJob });
+      }
+      const remote = await pollInfoelSchedulerJob(token, existingJob.remoteJobId || jobId);
       const fileId = typeof remote?.result?.fileId === "string" ? remote.result.fileId : undefined;
       const audioFileId = typeof remote?.result?.audioFileId === "string" ? remote.result.audioFileId : undefined;
       if (remote.status === "ready" && runSnapshot.folderId) {

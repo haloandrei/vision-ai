@@ -553,4 +553,151 @@ describe("OAIFLow Drive Media Library & 5-Step InfoelAI Pipeline", () => {
       globalThis.fetch = origFetch;
     }
   });
+
+  it("queues Vision AI jobs while InfoelAI GPU is busy with Codex, reports unified FIFO order, supports cancel, and auto-dispatches when GPU frees", async () => {
+    const prevBypass = process.env.DEV_BYPASS_AUTH;
+    const prevVerify = process.env.AUTH_VERIFY_URL;
+    const prevAdmin = process.env.ADMIN_EMAILS;
+    const prevQuota = process.env.ALLOWED_QUOTA_EMAILS;
+    const prevQueueUrl = process.env.INFOEL_GPU_QUEUE_URL;
+    const origFetch = globalThis.fetch;
+
+    process.env.DEV_BYPASS_AUTH = "false";
+    process.env.AUTH_VERIFY_URL = "https://identity.test/v1/me";
+    process.env.ADMIN_EMAILS = "haloandrei@gmail.com";
+    process.env.ALLOWED_QUOTA_EMAILS = "haloandrei@gmail.com,ioana.moldovan320@gmail.com";
+    process.env.INFOEL_GPU_QUEUE_URL = "http://infoel-gpu.test/v1/gpu-queue";
+
+    let codexBusy = true;
+    let submittedToScheduler = 0;
+
+    globalThis.fetch = async (url, init) => {
+      const target = String(url);
+      if (target === "http://infoel-gpu.test/v1/gpu-queue") {
+        return new Response(
+          JSON.stringify(
+            codexBusy
+              ? {
+                  gpuBusy: true,
+                  active: {
+                    id: "codex-1",
+                    source: "codex",
+                    model: "tenet-qwen4-35b-a3b-v3",
+                    label: "Codex · Tenet Qwen4 35B-A3B",
+                    startedAt: new Date().toISOString(),
+                  },
+                  waiting: [],
+                  queueLength: 1,
+                  updatedAt: new Date().toISOString(),
+                }
+              : {
+                  gpuBusy: false,
+                  active: null,
+                  waiting: [],
+                  queueLength: 0,
+                  updatedAt: new Date().toISOString(),
+                }
+          ),
+          { status: 200 }
+        );
+      }
+      if (target.endsWith("/v1/me")) {
+        return new Response(JSON.stringify({ id: "usr_halo", email: "haloandrei@gmail.com", displayName: "Andrei" }), { status: 200 });
+      }
+      if (target.endsWith("/v1/file-folders")) {
+        return new Response(JSON.stringify({ folders: [{ id: "halo-folder", name: "Vision AI Studio", parentId: null, createdAt: "", updatedAt: "" }] }), { status: 200 });
+      }
+      if (target.endsWith("/v1/infoel-ai/pipeline")) {
+        submittedToScheduler++;
+        const body = JSON.parse(String(init?.body ?? "{}"));
+        return new Response(JSON.stringify({ id: `remote-job-${submittedToScheduler}`, status: "queued", model: body.model, kind: "video" }), { status: 202 });
+      }
+      return new Response(JSON.stringify({ error: "unexpected" }), { status: 500 });
+    };
+
+    const dir = await mkdtemp(join(tmpdir(), "vision-ai-gpuq-test-"));
+    try {
+      const store = new JsonStore(join(dir, "store.json"));
+      await store.init();
+      await store.update((draft) => {
+        draft.pipelineRuns.push({
+          id: "pipe-gpuq",
+          organizationId: "org-acme-media",
+          ownerUserId: "usr_halo",
+          title: "Unified Queue Run",
+          folderId: "halo-folder",
+          folderName: "Vision AI Studio",
+          orientation: "portrait",
+          sourceFileIds: ["clip-1"],
+          artifacts: {},
+          steps: { extract: "pending", asset_prep: "pending", video_gen: "pending", lipsync: "pending", postprocess: "pending" },
+          jobs: [],
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        });
+      });
+      const qApp = await createApp(store);
+
+      // Enqueue two Vision AI jobs while Codex occupies the RTX 5080
+      const j1 = await request(qApp)
+        .post("/api/v1/pipeline/runs/pipe-gpuq/execute")
+        .set("Cookie", "oaiflow_access_token=halo_tok")
+        .send({ step: "extract", model: "sam3", sourceFileId: "clip-1" })
+        .expect(202);
+      expect(j1.body.job.status).toBe("waiting_gpu");
+      expect(submittedToScheduler).toBe(0);
+
+      const j2 = await request(qApp)
+        .post("/api/v1/pipeline/runs/pipe-gpuq/execute")
+        .set("Cookie", "oaiflow_access_token=halo_tok")
+        .send({ step: "video_gen", model: "wan2.2-animate-14b", prompt: "Test" })
+        .expect(202);
+      expect(j2.body.job.status).toBe("waiting_gpu");
+
+      // Unified queue snapshot shows Codex at position 0, then Vision AI jobs at #1 and #2
+      const snap = await request(qApp)
+        .get("/api/v1/pipeline/queue")
+        .set("Cookie", "oaiflow_access_token=halo_tok")
+        .expect(200);
+      expect(snap.body.gpu.busy).toBe(true);
+      expect(snap.body.gpu.activeSource).toBe("codex");
+      expect(snap.body.items[0].source).toBe("codex");
+      expect(snap.body.items[0].position).toBe(0);
+      expect(snap.body.items[1].id).toBe(j1.body.job.id);
+      expect(snap.body.items[1].position).toBe(1);
+      expect(snap.body.items[2].id).toBe(j2.body.job.id);
+      expect(snap.body.items[2].position).toBe(2);
+
+      // Cancel job #2 cleanly while waiting
+      await request(qApp)
+        .delete(`/api/v1/pipeline/queue/${j2.body.job.id}`)
+        .set("Cookie", "oaiflow_access_token=halo_tok")
+        .expect(200);
+
+      // Codex finishes -> tick() automatically dispatches job #1 to InfoelAI scheduler!
+      codexBusy = false;
+      await qApp.locals.gpuQueue.tick();
+      expect(submittedToScheduler).toBe(1);
+
+      const afterSnap = await request(qApp)
+        .get("/api/v1/pipeline/queue")
+        .set("Cookie", "oaiflow_access_token=halo_tok")
+        .expect(200);
+      expect(afterSnap.body.items.some((i: any) => i.id === j1.body.job.id && i.status === "queued")).toBe(true);
+      expect(afterSnap.body.items.some((i: any) => i.id === j2.body.job.id)).toBe(false);
+    } finally {
+      globalThis.fetch = origFetch;
+      if (prevBypass === undefined) delete process.env.DEV_BYPASS_AUTH;
+      else process.env.DEV_BYPASS_AUTH = prevBypass;
+      if (prevVerify === undefined) delete process.env.AUTH_VERIFY_URL;
+      else process.env.AUTH_VERIFY_URL = prevVerify;
+      if (prevAdmin === undefined) delete process.env.ADMIN_EMAILS;
+      else process.env.ADMIN_EMAILS = prevAdmin;
+      if (prevQuota === undefined) delete process.env.ALLOWED_QUOTA_EMAILS;
+      else process.env.ALLOWED_QUOTA_EMAILS = prevQuota;
+      if (prevQueueUrl === undefined) delete process.env.INFOEL_GPU_QUEUE_URL;
+      else process.env.INFOEL_GPU_QUEUE_URL = prevQueueUrl;
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });

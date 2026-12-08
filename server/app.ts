@@ -16,6 +16,7 @@ import {
   RequestStatus
 } from "../src/types.ts";
 import { AuthError, type RequestPrincipal, SharedSessionVerifier } from "./auth.ts";
+import { UnifiedGpuQueueManager } from "./gpu-queue.ts";
 import { PipelineServiceError, resolveOaiflowBaseUrl } from "./oaiflow-media.ts";
 import { registerPipelineRoutes } from "./pipeline-routes.ts";
 import { JsonStore } from "./store.ts";
@@ -835,7 +836,11 @@ export async function createApp(store = new JsonStore()) {
     res.json({ ok: true });
   }));
 
-  registerPipelineRoutes(api, store, { requireRoles, asyncRoute, canViewProject });
+  const gpuQueue = new UnifiedGpuQueueManager(store);
+  gpuQueue.start();
+  app.locals.gpuQueue = gpuQueue;
+
+  registerPipelineRoutes(api, store, { requireRoles, asyncRoute, canViewProject, gpuQueue });
 
   app.use("/api/v1", api);
 

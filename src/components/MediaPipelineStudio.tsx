@@ -30,6 +30,7 @@ import type {
   PipelineModelSpec,
   PipelineRun,
   PipelineStepId,
+  UnifiedGpuQueueSnapshot,
   VideoGenProvider,
 } from "../types.ts";
 import { VideoPreviewCard } from "./VideoPreviewCard.tsx";
@@ -93,6 +94,8 @@ export function MediaPipelineStudio({
 
   const [models, setModels] = useState<PipelineModelSpec[]>([]);
   const [scheduler, setScheduler] = useState<InfoelSchedulerStatus | null>(null);
+  const [gpuQueue, setGpuQueue] = useState<UnifiedGpuQueueSnapshot | null>(null);
+  const [sseConnected, setSseConnected] = useState(false);
   const [runs, setRuns] = useState<PipelineRun[]>([]);
   const [activeRun, setActiveRun] = useState<PipelineRun | null>(null);
   const [activeStep, setActiveStep] = useState<PipelineStepId>(initialStep ?? "extract");
@@ -213,6 +216,56 @@ export function MediaPipelineStudio({
     void loadStudio();
   }, [initialCampaignId, initialProjectId]);
 
+  // Live SSE subscription to the unified InfoelAI GPU queue (Codex + Vision AI + Google Flow)
+  useEffect(() => {
+    let closed = false;
+    let source: EventSource | null = null;
+
+    void api.getGpuQueue().then((snap) => {
+      if (!closed) setGpuQueue(snap);
+    }).catch(() => undefined);
+
+    if (typeof EventSource !== "undefined") {
+      source = new EventSource("/api/v1/pipeline/queue/stream", { withCredentials: true });
+      source.onopen = () => {
+        if (!closed) setSseConnected(true);
+      };
+      source.addEventListener("queue", (event) => {
+        if (closed) return;
+        try {
+          const snap = JSON.parse((event as MessageEvent).data) as UnifiedGpuQueueSnapshot;
+          setGpuQueue(snap);
+          setSseConnected(true);
+        } catch {
+          // Ignore malformed frame
+        }
+      });
+      source.onerror = () => {
+        if (!closed) setSseConnected(false);
+      };
+    }
+
+    return () => {
+      closed = true;
+      source?.close();
+    };
+  }, []);
+
+  const handleCancelQueuedJob = async (jobId: string) => {
+    try {
+      const res = await api.cancelGpuQueueJob(jobId);
+      setGpuQueue(res.queue);
+      if (res.run && activeRun && res.run.id === activeRun.id) {
+        applyActiveRun(res.run);
+      }
+      onToast("Removed job from GPU waiting queue");
+    } catch (error: any) {
+      const msg = error.message || "Could not cancel queued job";
+      setStepError(msg);
+      onToast(msg);
+    }
+  };
+
   const refreshFiles = async (folderId: string) => {
     if (!folderId) return;
     setLoadingLibrary(true);
@@ -226,10 +279,12 @@ export function MediaPipelineStudio({
     }
   };
 
-  // Poll active InfoelAI scheduler jobs automatically
+  // Poll active InfoelAI / Google Flow jobs automatically
   useEffect(() => {
     if (!activeRun) return;
-    const pendingJobs = activeRun.jobs.filter((j) => j.provider !== "external" && (j.status === "queued" || j.status === "running"));
+    const pendingJobs = activeRun.jobs.filter(
+      (j) => j.provider !== "external" && (j.status === "waiting_gpu" || j.status === "queued" || j.status === "running")
+    );
     if (pendingJobs.length === 0) return;
 
     const timer = window.setInterval(async () => {
@@ -494,8 +549,12 @@ export function MediaPipelineStudio({
       if (res.file) {
         setFiles((prev) => [res.file!, ...prev.filter((f) => f.id !== res.file!.id)]);
       }
-      const providerName = step === "video_gen" && videoProvider === "google_flow" ? "Google Flow (Veo)" : "InfoelAI scheduler";
-      onToast(`Queued ${model} on ${providerName} (${res.job.status})`);
+      const providerName = step === "video_gen" && videoProvider === "google_flow" ? "Google Flow (Veo)" : "InfoelAI GPU queue";
+      onToast(
+        res.job.status === "waiting_gpu"
+          ? `Added ${model} to unified GPU queue — waiting for GPU`
+          : `Queued ${model} on ${providerName} (${res.job.status})`
+      );
     } catch (error: any) {
       const msg = error.message || "Failed to queue pipeline job";
       setStepError(msg);
@@ -616,12 +675,26 @@ export function MediaPipelineStudio({
         </div>
 
         <div className="pipeline-topbar-right">
-          <div className={`scheduler-pill ${scheduler?.connected ? "online" : "offline"}`}>
+          <div
+            className={`scheduler-pill ${
+              gpuQueue?.gpu.busy
+                ? gpuQueue.gpu.activeSource === "codex"
+                  ? "busy-codex"
+                  : "busy-media"
+                : scheduler?.connected || gpuQueue?.gpu.online
+                  ? "online"
+                  : "offline"
+            }`}
+          >
             <Cpu size={14} />
             <span>
-              infoelai scheduler:{" "}
-              <strong>{scheduler?.connected ? `${scheduler.models.length} models ready` : "OAIFLow auth needed"}</strong>
+              {gpuQueue?.gpu.busy
+                ? `GPU Busy · ${gpuQueue.gpu.activeSource === "codex" ? "Codex" : "Vision AI"} (${gpuQueue.gpu.activeModel || "active"})`
+                : scheduler?.connected || gpuQueue?.gpu.online
+                  ? "InfoelAI GPU Ready"
+                  : "InfoelAI Scheduler"}
             </span>
+            {sseConnected && <span className="sse-live-dot" title="Live SSE queue stream connected">LIVE</span>}
           </div>
 
           {returnUrl && (
@@ -811,11 +884,13 @@ export function MediaPipelineStudio({
                         ? "Ready"
                         : status === "skipped"
                           ? "Skipped"
-                          : status === "queued" || status === "running"
-                            ? activeRun?.jobs.find((j) => j.step === step.id)?.provider === "google_flow"
-                              ? "Running on Google Flow"
-                              : "Queued on infoelai"
-                            : "Optional"}
+                          : status === "waiting_gpu"
+                            ? "Waiting for GPU"
+                            : status === "queued" || status === "running"
+                              ? activeRun?.jobs.find((j) => j.step === step.id)?.provider === "google_flow"
+                                ? "Running on Google Flow"
+                                : "Running on infoelai"
+                              : "Optional"}
                     </small>
                   </span>
                   {status === "ready" && <CheckCircle2 size={14} className="step-done-icon" />}
@@ -1188,12 +1263,7 @@ export function MediaPipelineStudio({
                   <button
                     type="button"
                     className="btn-primary"
-                    disabled={
-                      !canEdit ||
-                      !quotaAllowed ||
-                      submittingStep ||
-                      (videoProvider === "infoelai" && Boolean(scheduler?.connected && !scheduler.models.includes(wanModel)))
-                    }
+                    disabled={!canEdit || !quotaAllowed || submittingStep}
                     onClick={() => void handleRunStep("video_gen")}
                   >
                     {videoProvider === "google_flow" ? (
@@ -1202,7 +1272,10 @@ export function MediaPipelineStudio({
                       </>
                     ) : (
                       <>
-                        <Play size={14} /> Queue WAN Render on InfoelAI
+                        <Play size={14} />{" "}
+                        {gpuQueue?.gpu.busy
+                          ? `Add WAN to GPU Queue (#${(gpuQueue.gpu.totalPending || 1) + 1})`
+                          : "Queue WAN Render on InfoelAI"}
                       </>
                     )}
                   </button>
@@ -1359,10 +1432,73 @@ export function MediaPipelineStudio({
           </div>
 
           {activeRun && <PipelineOutputs run={activeRun} files={files} />}
-          {/* InfoelAI Scheduler Queue Log */}
-          {activeRun && activeRun.jobs.length > 0 && (
-            <div className="pipeline-queue-log">
-              <h4>InfoelAI Scheduler Queue ({activeRun.jobs.length})</h4>
+
+          {/* Unified InfoelAI GPU Queue (Codex + Vision AI + Google Flow, live over SSE) */}
+          <div className="pipeline-queue-log unified-gpu-queue" role="region" aria-label="Unified GPU Queue">
+            <div className="unified-queue-header">
+              <div>
+                <h4>
+                  Unified InfoelAI GPU Queue
+                  {gpuQueue && gpuQueue.gpu.totalPending > 0 ? ` (${gpuQueue.gpu.totalPending} active/waiting)` : ""}
+                </h4>
+                <small>
+                  {gpuQueue?.gpu.busy
+                    ? `RTX 5080 busy: ${gpuQueue.gpu.activeLabel || gpuQueue.gpu.activeModel} — new jobs wait automatically in FIFO order`
+                    : "RTX 5080 idle — Codex and Vision AI jobs share this FIFO queue in real time"}
+                </small>
+              </div>
+              <span className={`sse-status-chip ${sseConnected ? "live" : "polling"}`}>
+                {sseConnected ? "SSE Live" : "Syncing"}
+              </span>
+            </div>
+
+            {gpuQueue && gpuQueue.items.length > 0 ? (
+              <div className="queue-job-list">
+                {gpuQueue.items.map((item) => (
+                  <div key={`${item.source}:${item.id}`} className={`queue-job-row status-${item.status} source-${item.source}`}>
+                    <div className="queue-job-main">
+                      <div className="queue-job-badges">
+                        <span className="queue-pos-badge">
+                          {item.position === 0 ? "GPU" : item.position > 0 ? `#${item.position}` : "Done"}
+                        </span>
+                        <span className={`queue-source-badge source-${item.source}`}>
+                          {item.source === "codex"
+                            ? "Codex"
+                            : item.source === "google_flow"
+                              ? "Google Flow"
+                              : item.source === "vision-ai"
+                                ? "Vision AI"
+                                : "Media"}
+                        </span>
+                        <strong>{item.model}</strong>
+                      </div>
+                      <small>{item.label}</small>
+                      {item.waitingReason && item.status === "waiting_gpu" && (
+                        <small className="queue-waiting-reason">{item.waitingReason}</small>
+                      )}
+                      {item.error && item.status === "failed" && (
+                        <small className="queue-error-reason">{item.error}</small>
+                      )}
+                    </div>
+                    <div className="queue-job-actions">
+                      <span className={`job-pill ${item.status}`}>
+                        {item.status === "waiting_gpu" ? "Waiting GPU" : item.status}
+                      </span>
+                      {item.cancellable && canEdit && (
+                        <button
+                          type="button"
+                          className="action-btn-sm danger"
+                          onClick={() => void handleCancelQueuedJob(item.id)}
+                          title="Remove from GPU queue"
+                        >
+                          Cancel
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : activeRun && activeRun.jobs.length > 0 ? (
               <div className="queue-job-list">
                 {activeRun.jobs.slice(0, 6).map((job) => (
                   <div key={job.id} className={`queue-job-row status-${job.status}`}>
@@ -1370,12 +1506,16 @@ export function MediaPipelineStudio({
                       <strong>{job.model}</strong>
                       <small>{job.step.replace("_", " ")}</small>
                     </div>
-                    <span className={`job-pill ${job.status}`}>{job.status}</span>
+                    <span className={`job-pill ${job.status}`}>
+                      {job.status === "waiting_gpu" ? "Waiting GPU" : job.status}
+                    </span>
                   </div>
                 ))}
               </div>
-            </div>
-          )}
+            ) : (
+              <p className="queue-empty-note">No jobs currently running or waiting on InfoelAI GPU.</p>
+            )}
+          </div>
         </section>
       </div>
     </div>

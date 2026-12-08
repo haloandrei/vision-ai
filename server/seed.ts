@@ -17,6 +17,29 @@ export interface DevDriveFileRecord extends DriveMediaFile {
   ownerUserId?: string;
 }
 
+export interface StoredGpuQueueEntry {
+  id: string;
+  organizationId: string;
+  runId: string;
+  projectId?: string;
+  projectTitle: string;
+  ownerUserId: string;
+  ownerEmail: string;
+  step: "extract" | "asset_prep" | "video_gen" | "lipsync" | "postprocess";
+  model: string;
+  assetRole?: "avatar" | "background";
+  folderId?: string;
+  folderName: string;
+  status: "waiting_gpu" | "queued" | "running" | "ready" | "failed";
+  remoteJobId?: string;
+  waitingReason?: string;
+  error?: string;
+  payload: Record<string, unknown>;
+  enqueuedAt: string;
+  startedAt?: string | null;
+  finishedAt?: string | null;
+}
+
 export interface StoreData {
   organizations: Organization[];
   members: OrgMember[];
@@ -25,6 +48,7 @@ export interface StoreData {
   mediaProjects: MediaProject[];
   notifications: NotificationItem[];
   pipelineRuns: PipelineRun[];
+  gpuQueue: StoredGpuQueueEntry[];
   devDriveFolders: DriveFolder[];
   devDriveFiles: DevDriveFileRecord[];
 }
@@ -289,6 +313,7 @@ export const seedData: StoreData = {
     }
   ],
   pipelineRuns: [],
+  gpuQueue: [],
   devDriveFolders: [
     {
       id: "folder-vision-ai-studio",

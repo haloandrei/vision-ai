@@ -2132,6 +2132,149 @@ a {
   height: 40px;
 }
 
+/* Unified GPU Queue & SSE Status Styles */
+.scheduler-pill.busy-codex {
+  background: var(--amber-bg);
+  color: var(--amber-text);
+  border-color: #fde68a;
+}
+
+.scheduler-pill.busy-media {
+  background: var(--blue-bg);
+  color: var(--blue-text);
+  border-color: #93c5fd;
+}
+
+.sse-live-dot {
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  background: #10b981;
+  color: #ffffff;
+}
+
+.unified-gpu-queue {
+  margin-top: 16px;
+}
+
+.unified-queue-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.unified-queue-header h4 {
+  margin: 0;
+}
+
+.unified-queue-header small {
+  display: block;
+  font-size: 11px;
+  color: var(--slate-500);
+  margin-top: 2px;
+}
+
+.sse-status-chip {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  white-space: nowrap;
+  background: var(--slate-100);
+  color: var(--slate-600);
+}
+
+.sse-status-chip.live {
+  background: var(--emerald-bg);
+  color: var(--emerald-text);
+}
+
+.queue-job-main {
+  min-width: 0;
+  flex: 1;
+}
+
+.queue-job-badges {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 2px;
+}
+
+.queue-pos-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 30px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  font-size: 10px;
+  font-weight: 800;
+  background: var(--slate-800);
+  color: #ffffff;
+}
+
+.queue-source-badge {
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.queue-source-badge.source-codex {
+  background: #fef3c7;
+  color: #b45309;
+}
+
+.queue-source-badge.source-vision-ai {
+  background: #eef2ff;
+  color: #4338ca;
+}
+
+.queue-source-badge.source-google_flow {
+  background: #e0f2fe;
+  color: #0369a1;
+}
+
+.queue-source-badge.source-media {
+  background: var(--slate-200);
+  color: var(--slate-700);
+}
+
+.queue-waiting-reason {
+  color: #b45309 !important;
+  font-weight: 600;
+}
+
+.queue-error-reason {
+  color: var(--rose-text) !important;
+  font-weight: 600;
+}
+
+.queue-job-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.job-pill.waiting_gpu {
+  background: var(--amber-bg);
+  color: var(--amber-text);
+}
+
+.queue-empty-note {
+  margin: 0;
+  font-size: 12px;
+  color: var(--slate-500);
+}
+
 /* Auth Gate (Signed Out Screen) */
 .auth-gate-screen {
   min-height: 100dvh;

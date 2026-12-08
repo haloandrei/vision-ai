@@ -30,7 +30,13 @@ const stages: { id: PipelineStepId; label: string; outputs: Output[] }[] = [
 ];
 
 const statuses = {
-  pending: "Pending", skipped: "Skipped", queued: "Queued", running: "Running", ready: "Ready", failed: "Failed",
+  pending: "Pending",
+  skipped: "Skipped",
+  waiting_gpu: "Waiting for GPU",
+  queued: "Queued",
+  running: "Running",
+  ready: "Ready",
+  failed: "Failed",
 };
 
 function MediaPreview({ run, fileId, label, kind: fallback, files }: {
