@@ -120,6 +120,8 @@ export function MediaPipelineStudio({
 
   // Step 1 Extraction inputs
   const [extractPose, setExtractPose] = useState(true);
+  const [extractDepth, setExtractDepth] = useState(true);
+  const [extractMask, setExtractMask] = useState(true);
   const [extractDepthModel, setExtractDepthModel] = useState<"depth-anything-3" | "depth-anything-v2">("depth-anything-3");
   const [extractSegModel, setExtractSegModel] = useState<"sam3" | "sam2.1">("sam3");
   const [extractTargetLabel, setExtractTargetLabel] = useState("person");
@@ -447,21 +449,56 @@ export function MediaPipelineStudio({
       };
 
       if (step === "extract") {
-        const extractors = [
+        const selectedExtractors = [
           ...(extractPose ? ["dwpose"] : []),
-          extractDepthModel,
-          extractSegModel,
+          ...(extractDepth ? [extractDepthModel] : []),
+          ...(extractMask ? [extractSegModel] : []),
         ];
-        model = overrideModel || extractors[0] || "sam3";
-        payload = {
-          step,
-          model,
-          aspectRatio,
-          folderId: folderIdParam,
-          sourceFileId: selectedFileIds[0] || run.sourceFileIds[0],
-          extractors,
-          targetLabel: extractTargetLabel,
-        };
+        const targetModels = overrideModel ? [overrideModel] : selectedExtractors;
+        if (targetModels.length === 0) {
+          const msg = "Select at least one extractor (Pose, Depth, or Mask) to create.";
+          setStepError(msg);
+          onToast(msg);
+          return;
+        }
+        const sourceFileId = selectedFileIds[0] || run.sourceFileIds[0];
+        const queuedModels: string[] = [];
+        const waitingModels: string[] = [];
+        const failedMessages: string[] = [];
+        for (const extractorModel of targetModels) {
+          const res = await api.executePipelineStep(run.id, {
+            step: "extract",
+            model: extractorModel,
+            aspectRatio,
+            folderId: folderIdParam,
+            sourceFileId,
+            extractors: targetModels,
+            targetLabel: extractTargetLabel,
+          });
+          applyActiveRun(res.run);
+          setRuns((prev) => prev.map((r) => (r.id === res.run.id ? res.run : r)));
+          if (res.file) {
+            setFiles((prev) => [res.file!, ...prev.filter((f) => f.id !== res.file!.id)]);
+          }
+          if (res.job.status === "failed") {
+            failedMessages.push(`${extractorModel}: ${res.job.error || "failed"}`);
+          } else if (res.job.status === "waiting_gpu") {
+            waitingModels.push(extractorModel);
+          } else {
+            queuedModels.push(extractorModel);
+          }
+        }
+        if (failedMessages.length > 0) {
+          const failMsg = failedMessages.join(" · ");
+          setStepError(failMsg);
+          onToast(failMsg);
+        } else if (waitingModels.length > 0 && queuedModels.length === 0) {
+          onToast(`Added ${waitingModels.join(", ")} to unified GPU queue — waiting for GPU`);
+        } else {
+          const allStarted = [...queuedModels, ...waitingModels];
+          onToast(`Queued ${allStarted.join(", ")} on InfoelAI GPU queue`);
+        }
+        return;
       } else if (step === "asset_prep") {
         model = overrideModel || fluxModel;
         payload = {
@@ -928,79 +965,187 @@ export function MediaPipelineStudio({
 
           {/* Active Step Screen */}
           <div className="pipeline-step-body">
-            {activeStep === "extract" && (
-              <div className="step-panel">
-                <div className="step-title-block">
-                  <Scissors size={18} />
-                  <div>
-                    <h3>Step 1 · Extraction (Optional)</h3>
-                    <p>Extract pose skeletons, temporal depth maps, and object masks from selected Drive media to guide WAN + VACE.</p>
-                  </div>
-                </div>
+            {activeStep === "extract" && (() => {
+              const selectedExtractors = [
+                ...(extractPose ? ["dwpose"] : []),
+                ...(extractDepth ? [extractDepthModel] : []),
+                ...(extractMask ? [extractSegModel] : []),
+              ];
+              const latestExtractJob = (matcher: (m: string) => boolean) =>
+                activeRun?.jobs.find((j) => j.step === "extract" && matcher(j.model));
+              const poseJob = latestExtractJob((m) => m === "dwpose");
+              const depthJob = latestExtractJob((m) => m.startsWith("depth-anything"));
+              const maskJob = latestExtractJob((m) => m.startsWith("sam"));
+              const hasSource = selectedFileIds.length > 0 || (activeRun?.sourceFileIds.length ?? 0) > 0;
 
-                <div className="sota-choice-grid">
-                  <label className="sota-checkbox-card">
-                    <input type="checkbox" checked={extractPose} onChange={(e) => setExtractPose(e.target.checked)} />
+              return (
+                <div className="step-panel">
+                  <div className="step-title-block">
+                    <Scissors size={18} />
                     <div>
-                      <strong>DWPose WholeBody <span className="sota-tag">SOTA</span></strong>
-                      <small>Body, hands & facial keypoints skeleton extraction</small>
+                      <h3>Step 1 · Extraction (Optional)</h3>
+                      <p>Select any combination of Pose, Depth, and Mask containers to extract control videos on InfoelAI, or create each one individually.</p>
                     </div>
-                  </label>
-
-                  <div className="form-group">
-                    <label className="form-label">Depth Estimator</label>
-                    <select
-                      className="form-select"
-                      value={extractDepthModel}
-                      onChange={(e) => setExtractDepthModel(e.target.value as any)}
-                    >
-                      <option value="depth-anything-3">Depth Anything 3 (DA3) — 2026 SOTA</option>
-                      <option value="depth-anything-v2">Video Depth Anything (V2)</option>
-                    </select>
                   </div>
 
-                  <div className="form-group">
-                    <label className="form-label">Segmentation & Masking</label>
-                    <select
-                      className="form-select"
-                      value={extractSegModel}
-                      onChange={(e) => setExtractSegModel(e.target.value as any)}
-                    >
-                      <option value="sam3">SAM 3 (Text-Prompted Tracking) — SOTA</option>
-                      <option value="sam2.1">SAM 2.1 Hiera</option>
-                    </select>
+                  <div className="extractor-cards-grid">
+                    {/* Pose Container */}
+                    <div className={`extractor-option-card ${extractPose ? "selected" : ""}`}>
+                      <label className="extractor-card-header">
+                        <input
+                          type="checkbox"
+                          checked={extractPose}
+                          onChange={(e) => setExtractPose(e.target.checked)}
+                        />
+                        <div className="extractor-card-title">
+                          <strong>Pose Skeleton <span className="sota-tag">SOTA</span></strong>
+                          <small>DWPose WholeBody · body, hands & facial keypoints</small>
+                        </div>
+                        {(activeRun?.artifacts.poseFileId || poseJob) && (
+                          <span className={`extractor-status-pill status-${activeRun?.artifacts.poseFileId ? "ready" : poseJob?.status}`}>
+                            {activeRun?.artifacts.poseFileId ? "Ready" : poseJob?.status === "waiting_gpu" ? "Waiting GPU" : poseJob?.status}
+                          </span>
+                        )}
+                      </label>
+                      <div className="extractor-card-body">
+                        <div className="extractor-model-static">Model: DWPose WholeBody (`dwpose`)</div>
+                      </div>
+                      <div className="extractor-card-footer">
+                        <button
+                          type="button"
+                          className="btn-secondary btn-xs"
+                          disabled={!canEdit || submittingStep || !hasSource}
+                          onClick={() => void handleRunStep("extract", "dwpose")}
+                        >
+                          <Scissors size={12} /> {activeRun?.artifacts.poseFileId ? "Re-create Pose" : "Create Pose"}
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Depth Container */}
+                    <div className={`extractor-option-card ${extractDepth ? "selected" : ""}`}>
+                      <label className="extractor-card-header">
+                        <input
+                          type="checkbox"
+                          checked={extractDepth}
+                          onChange={(e) => setExtractDepth(e.target.checked)}
+                        />
+                        <div className="extractor-card-title">
+                          <strong>Depth Map <span className="sota-tag">SOTA</span></strong>
+                          <small>Temporal grayscale depth sequence for scene geometry</small>
+                        </div>
+                        {(activeRun?.artifacts.depthFileId || depthJob) && (
+                          <span className={`extractor-status-pill status-${activeRun?.artifacts.depthFileId ? "ready" : depthJob?.status}`}>
+                            {activeRun?.artifacts.depthFileId ? "Ready" : depthJob?.status === "waiting_gpu" ? "Waiting GPU" : depthJob?.status}
+                          </span>
+                        )}
+                      </label>
+                      <div className="extractor-card-body">
+                        <label className="form-label" htmlFor="extract-depth-model">Depth Estimator</label>
+                        <select
+                          id="extract-depth-model"
+                          className="form-select"
+                          value={extractDepthModel}
+                          onChange={(e) => {
+                            setExtractDepthModel(e.target.value as "depth-anything-3" | "depth-anything-v2");
+                            setExtractDepth(true);
+                          }}
+                        >
+                          <option value="depth-anything-3">Depth Anything 3 (DA3) — 2026 SOTA</option>
+                          <option value="depth-anything-v2">Video Depth Anything (V2)</option>
+                        </select>
+                      </div>
+                      <div className="extractor-card-footer">
+                        <button
+                          type="button"
+                          className="btn-secondary btn-xs"
+                          disabled={!canEdit || submittingStep || !hasSource}
+                          onClick={() => void handleRunStep("extract", extractDepthModel)}
+                        >
+                          <Scissors size={12} /> {activeRun?.artifacts.depthFileId ? "Re-create Depth" : "Create Depth"}
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Segmentation Mask Container */}
+                    <div className={`extractor-option-card ${extractMask ? "selected" : ""}`}>
+                      <label className="extractor-card-header">
+                        <input
+                          type="checkbox"
+                          checked={extractMask}
+                          onChange={(e) => setExtractMask(e.target.checked)}
+                        />
+                        <div className="extractor-card-title">
+                          <strong>Segmentation Mask <span className="sota-tag">SOTA</span></strong>
+                          <small>Foreground subject silhouette matte for replacement</small>
+                        </div>
+                        {(activeRun?.artifacts.maskFileId || maskJob) && (
+                          <span className={`extractor-status-pill status-${activeRun?.artifacts.maskFileId ? "ready" : maskJob?.status}`}>
+                            {activeRun?.artifacts.maskFileId ? "Ready" : maskJob?.status === "waiting_gpu" ? "Waiting GPU" : maskJob?.status}
+                          </span>
+                        )}
+                      </label>
+                      <div className="extractor-card-body">
+                        <label className="form-label" htmlFor="extract-seg-model">Segmentation Model</label>
+                        <select
+                          id="extract-seg-model"
+                          className="form-select"
+                          value={extractSegModel}
+                          onChange={(e) => {
+                            setExtractSegModel(e.target.value as "sam3" | "sam2.1");
+                            setExtractMask(true);
+                          }}
+                        >
+                          <option value="sam3">SAM 3 (Text-Prompted Tracking) — SOTA</option>
+                          <option value="sam2.1">SAM 2.1 Hiera</option>
+                        </select>
+                        <label className="form-label" htmlFor="extract-target-label" style={{ marginTop: 8 }}>
+                          Target Subject Label
+                        </label>
+                        <input
+                          id="extract-target-label"
+                          className="form-input"
+                          value={extractTargetLabel}
+                          onChange={(e) => {
+                            setExtractTargetLabel(e.target.value);
+                            setExtractMask(true);
+                          }}
+                          placeholder="e.g., person, speaker, product bottle"
+                        />
+                      </div>
+                      <div className="extractor-card-footer">
+                        <button
+                          type="button"
+                          className="btn-secondary btn-xs"
+                          disabled={!canEdit || submittingStep || !hasSource}
+                          onClick={() => void handleRunStep("extract", extractSegModel)}
+                        >
+                          <Scissors size={12} /> {activeRun?.artifacts.maskFileId ? "Re-create Mask" : "Create Mask"}
+                        </button>
+                      </div>
+                    </div>
                   </div>
 
-                  <div className="form-group">
-                    <label className="form-label">Target Subject Label (for SAM 3 / Pose)</label>
-                    <input
-                      className="form-input"
-                      value={extractTargetLabel}
-                      onChange={(e) => setExtractTargetLabel(e.target.value)}
-                      placeholder="e.g., person, speaker, product bottle"
-                    />
+                  <div className="step-actions-row">
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      onClick={() => void handleSkipStep("extract")}
+                    >
+                      <SkipForward size={14} /> Skip Extraction →
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-primary"
+                      disabled={!canEdit || submittingStep || !hasSource || selectedExtractors.length === 0}
+                      onClick={() => void handleRunStep("extract")}
+                    >
+                      <Scissors size={14} /> Run Selected Extractions ({selectedExtractors.length})
+                    </button>
                   </div>
                 </div>
-
-                <div className="step-actions-row">
-                  <button
-                    type="button"
-                    className="btn-secondary"
-                    onClick={() => void handleSkipStep("extract")}
-                  >
-                    <SkipForward size={14} /> Skip Extraction →
-                  </button>
-                  <button
-                    type="button"
-                    className="btn-primary"
-                    disabled={!canEdit || submittingStep || selectedFileIds.length === 0}
-                    onClick={() => void handleRunStep("extract")}
-                  >
-                    <Scissors size={14} /> Run Extraction on InfoelAI
-                  </button>
-                </div>
-              </div>
-            )}
+              );
+            })()}
 
             {activeStep === "asset_prep" && (
               <div className="step-panel">
