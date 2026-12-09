@@ -8,6 +8,7 @@ import type {
   UnifiedGpuQueueSnapshot,
 } from "../src/types.ts";
 import {
+  collectJobOutputs,
   ensureDriveFolder,
   moveDriveFileToFolder,
   PipelineServiceError,
@@ -343,11 +344,10 @@ export class UnifiedGpuQueueManager {
         const backgroundVideoFileId =
           typeof remote?.result?.backgroundVideoFileId === "string" ? remote.result.backgroundVideoFileId : undefined;
 
+        const outputs = collectJobOutputs(remote?.result);
         if (remote.status === "ready" && entry.folderId) {
           await Promise.all(
-            [fileId, audioFileId, faceFileId, backgroundVideoFileId]
-              .filter((id): id is string => Boolean(id))
-              .map((id) => moveDriveFileToFolder(token, id, entry.folderId!).catch(() => undefined))
+            outputs.map(({ fileId }) => moveDriveFileToFolder(token, fileId, entry.folderId!).catch(() => undefined))
           );
         }
 
@@ -375,6 +375,7 @@ export class UnifiedGpuQueueManager {
               job.waitingReason = undefined;
               job.finishedAt = remote.finishedAt ?? (nextStatus === "ready" || nextStatus === "failed" ? new Date().toISOString() : null);
               if (remote.error) job.error = String(remote.error);
+              if (outputs.length) job.outputs = outputs;
               if (fileId) {
                 job.fileId = fileId;
                 assignArtifact(run, job.step, job.model, fileId, job.assetRole);

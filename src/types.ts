@@ -203,12 +203,18 @@ export interface PipelineModelSpec {
   provider?: VideoGenProvider;
 }
 
+export interface PipelineJobOutput {
+  fileId: string;
+  label: string;
+}
+
 export interface PipelineJobRecord {
   id: string;
   step: PipelineStepId;
   model: string;
   status: "waiting_gpu" | "queued" | "running" | "ready" | "failed";
   fileId?: string;
+  outputs?: PipelineJobOutput[];
   assetRole?: "avatar" | "background";
   provider?: "external" | "google_flow";
   externalOperationName?: string;

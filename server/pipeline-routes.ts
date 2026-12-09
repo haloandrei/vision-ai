@@ -22,11 +22,13 @@ import {
 } from "./google-veo.ts";
 import {
   classifyMediaKind,
+  collectJobOutputs,
   downloadDriveFileBytes,
   ensureDriveFolder,
   extractOaiflowToken,
   fetchInfoelSchedulerUsage,
   generateNarration,
+  getDriveFile,
   inferOrientation,
   isDevBypass,
   listDriveFilesInFolder,
@@ -383,6 +385,15 @@ export function registerPipelineRoutes(
     }),
   );
 
+  api.get("/drive/files/:id", asyncRoute(async (req, res) => {
+    const id = String(req.params.id);
+    const token = extractOaiflowToken(req);
+    if (token) return res.json({ file: await getDriveFile(token, id) });
+    const file = isDevBypass() ? store.snapshot().devDriveFiles.find((item) => item.id === id) : undefined;
+    if (!file) throw new PipelineServiceError(404, "DRIVE_FILE_UNAVAILABLE", "Could not read the selected Drive file.");
+    return res.json({ file });
+  }));
+
   api.get(
     "/drive/files/:id/stream",
     asyncRoute(async (req, res) => {
@@ -589,6 +600,19 @@ export function registerPipelineRoutes(
       const isGoogleFlow =
         input.step === "video_gen" && (input.provider === "google_flow" || input.model.startsWith("veo-"));
 
+      let prompt = input.prompt;
+      if (input.step === "video_gen" && existing.narration && existing.steps.narration !== "skipped") {
+        if (input.model !== "minimax-h3" && !(isGoogleFlow && input.model.startsWith("veo-3.1-"))) {
+          throw new PipelineServiceError(400, "VIDEO_DIALOGUE_UNSUPPORTED", "Choose MiniMax H3 or Veo 3.1 to render the saved dialogue, or skip Narration Script.");
+        }
+        const language = existing.narration.language === "ro" ? "Romanian" : "English";
+        const dialogue = `Speak this dialogue in ${language}: ${existing.narration.text}`;
+        prompt = [prompt, dialogue].filter(Boolean).join("\n");
+        if (prompt.length > 4000) {
+          throw new PipelineServiceError(400, "VIDEO_PROMPT_TOO_LONG", "Shorten the video prompt or narration script before rendering.");
+        }
+      }
+
       if (isGoogleFlow) {
         if (input.saveGoogleApiKey && input.googleApiKey?.trim()) {
           await saveGoogleFlowApiKey(store.filePath, input.googleApiKey);
@@ -633,7 +657,7 @@ export function registerPipelineRoutes(
         const submittedVeo = await submitGoogleVeoJob({
           apiKey,
           model: input.model,
-          prompt: input.prompt || "Natural cinematic presenter video replacement preserving scene lighting and motion.",
+          prompt: prompt || "Natural cinematic presenter video replacement preserving scene lighting and motion.",
           negativePrompt: input.negativePrompt,
           aspectRatio,
           durationSeconds: input.durationSeconds,
@@ -719,15 +743,6 @@ export function registerPipelineRoutes(
             ? existing.folderId
             : undefined;
 
-      let prompt = input.prompt;
-      if (input.model === "minimax-h3" && existing.narration) {
-        const language = existing.narration.language === "ro" ? "Romanian" : "English";
-        const dialogue = `Speak this dialogue in ${language}: ${existing.narration.text}`;
-        prompt = [prompt, dialogue].filter(Boolean).join("\n");
-        if (prompt.length > 4000) {
-          throw new PipelineServiceError(400, "MINIMAX_PROMPT_TOO_LONG", "Shorten the video prompt or narration script before rendering.");
-        }
-      }
       const schedulerPayload = {
         prompt,
         negativePrompt: input.negativePrompt,
@@ -888,9 +903,10 @@ export function registerPipelineRoutes(
       const remote = await pollInfoelSchedulerJob(token, existingJob.remoteJobId || jobId);
       const fileId = typeof remote?.result?.fileId === "string" ? remote.result.fileId : undefined;
       const audioFileId = typeof remote?.result?.audioFileId === "string" ? remote.result.audioFileId : undefined;
+      const outputs = collectJobOutputs(remote?.result);
       if (remote.status === "ready" && runSnapshot.folderId) {
-        await Promise.all([fileId, audioFileId].filter((id): id is string => !!id).map((id) =>
-          moveDriveFileToFolder(token, id, runSnapshot.folderId).catch(() => undefined)
+        await Promise.all(outputs.map(({ fileId }) =>
+          moveDriveFileToFolder(token, fileId, runSnapshot.folderId).catch(() => undefined)
         ));
       }
       let updated: PipelineRun | undefined;
@@ -901,6 +917,7 @@ export function registerPipelineRoutes(
         job.status = remote.status;
         job.finishedAt = remote.finishedAt ?? null;
         if (remote.error) job.error = remote.error;
+        if (outputs.length) job.outputs = outputs;
         if (fileId) {
           job.fileId = fileId;
           assignJobResultToArtifacts(run, job.step, job.model, fileId, job.assetRole ?? assetRole);

@@ -36,29 +36,27 @@ test("renders Vision AI 3-pane dashboard, manages content requests, and checks r
   await expect(createdCard).toBeVisible();
 });
 
-test("Media Pipeline studio displays landscape/portrait hover-preview library and optional steps", async ({ page }) => {
+test("pipeline opens the OAIFLow picker on demand and links generated files on the task", async ({ page }) => {
+  let folderReads = 0;
+  page.on("request", (req) => { if (new URL(req.url()).pathname === "/api/v1/drive/files") folderReads++; });
   await page.goto("/?tab=pipeline");
-  await expect(page.getByRole("heading", { name: "OAIFLow Drive Media Library" })).toBeVisible();
-
-  const portraitCard = page.locator('.drive-media-card[data-kind="video"][data-orientation="portrait"]').first();
-  const landscapeCard = page.locator('.drive-media-card[data-kind="video"][data-orientation="landscape"]').first();
-  await expect(portraitCard).toBeVisible();
-  await expect(landscapeCard).toBeVisible();
-
-  // Desktop hover triggers video preview state
-  await portraitCard.hover();
-  await expect(portraitCard).toHaveAttribute("data-previewing", "true");
-
-  // Multi-select two cards
-  await portraitCard.locator(".select-check-btn").click();
-  await landscapeCard.locator(".select-check-btn").click();
-  await expect(page.locator(".selection-summary-bar")).toContainText("2 assets selected");
-
-  // Optional steps: skip extraction, generate FLUX.2 avatar, advance to WAN VACE
+  await expect(page.getByRole("heading", { name: "Pipeline inputs" })).toBeVisible();
+  await expect(page.locator(".drive-library-pane .drive-media-card")).toHaveCount(0);
+  expect(folderReads).toBe(0);
+  const picker = page.getByRole("button", { name: "Choose from OAIFLow" });
+  await picker.click();
+  const portrait = page.locator('.oaiflow-picker-dialog .drive-media-card[data-kind="video"][data-orientation="portrait"]').first();
+  await portrait.hover();
+  await expect(portrait).toHaveAttribute("data-previewing", "true");
+  await portrait.locator(".select-check-btn").click();
+  await picker.click();
+  await page.locator('.oaiflow-picker-dialog .drive-media-card[data-kind="video"][data-orientation="landscape"]').first().locator(".select-check-btn").click();
+  await expect(page.locator(".selection-summary-bar")).toContainText("2 selected");
   await page.getByRole("button", { name: /Skip Extraction/ }).click();
   await expect(page.getByRole("heading", { name: /Step 2 · Asset Prep/ })).toBeVisible();
   await page.getByRole("button", { name: /Generate Avatar \(FLUX\.2\)/ }).click();
-  await expect(page.locator(".pipeline-queue-log")).toContainText("flux2-klein-4b");
+  const row = page.locator(".queue-job-row").filter({ hasText: "flux2-klein-4b" }).first();
+  await expect(row.getByRole("link", { name: "Generated file" })).toHaveAttribute("href", /\/api\/v1\/drive\/files\//);
 });
 
 test("project dashboard exposes each stage preview", async ({ page, request }) => {
@@ -96,7 +94,7 @@ test("Step 3 toggles Google Flow / Veo API and mobile layout fits without overfl
   await expect(mobileNav).toBeVisible();
 
   // Navigate to Step 3 and toggle Google Flow / Veo API
-  await page.getByRole("button", { name: /03.*Video Generator/ }).click();
+  await page.getByRole("button", { name: /04.*Video Generator/ }).click();
   const googleToggle = page.getByRole("button", { name: /Google Flow \/ Veo API/ });
   await expect(googleToggle).toBeVisible();
   await googleToggle.click();
@@ -139,12 +137,12 @@ test("clicking project step pills jumps straight to that project's pipeline step
   // Created project card appears at top of mobile Home with clickable pipeline step pills
   const card = page.locator(".project-card").filter({ hasText: "Mobile Pill Pipeline Test" });
   await expect(card).toBeVisible();
-  const step3Pill = card.getByRole("button", { name: "03 Replace" });
+  const step3Pill = card.getByRole("button", { name: "04 Replace" });
   await expect(step3Pill).toBeVisible();
 
-  // Clicking '03 Replace' pill jumps straight into Step 3 of that exact project's pipeline
+  // Clicking '04 Replace' pill jumps straight into Step 3 of that exact project's pipeline
   await step3Pill.click();
-  await expect(page.getByRole("heading", { name: /Step 3 · Video Replacement/ })).toBeVisible();
+  await expect(page.getByRole("heading", { name: /Step 4 · Video Replacement/ })).toBeVisible();
   const activeProjectPill = page.locator(".project-pipeline-pill.active");
   await expect(activeProjectPill).toContainText("Mobile Pill Pipeline Test");
 });
@@ -165,7 +163,7 @@ test("pipeline stages fit a narrow phone and keep the saved narration", async ({
   await page.locator(".pipeline-stepper-nav").getByRole("button", { name: /Narration Script/ }).click();
   await page.getByLabel("Dialogue script").fill("Here is a short test script.");
   await page.getByRole("button", { name: "Save script and continue" }).click();
-  await expect(page.getByRole("heading", { name: /Audio & Lip Sync/ })).toBeVisible();
+  await expect(page.getByRole("heading", { name: /Video Replacement/ })).toBeVisible();
   await page.reload();
   await page.locator(".pipeline-stepper-nav").getByRole("button", { name: /Narration Script/ }).click();
   await expect(page.getByLabel("Dialogue script")).toHaveValue("Here is a short test script.");

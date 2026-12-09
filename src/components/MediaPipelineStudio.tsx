@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { OaiflowFileControl } from "./OaiflowFileControl.tsx";
 import { PipelineOutputs } from "./PipelineOutputs.tsx";
 import {
   ArrowLeft,
@@ -8,15 +9,12 @@ import {
   Cpu,
   FolderOpen,
   FolderPlus,
-  Layers,
   Mic,
   Play,
   Plus,
-  RefreshCw,
   Scissors,
   SkipForward,
   Sparkles,
-  Upload,
   Wand2,
   X,
 } from "lucide-react";
@@ -25,6 +23,7 @@ import type {
   DriveFolder,
   DriveMediaFile,
   GoogleFlowConfigStatus,
+  GpuQueueJobItem,
   InfoelSchedulerStatus,
   MediaProject,
   PipelineModelSpec,
@@ -38,8 +37,8 @@ import { VideoPreviewCard } from "./VideoPreviewCard.tsx";
 const STEP_ORDER: { id: PipelineStepId; number: string; title: string; subtitle: string; optional: boolean }[] = [
   { id: "extract", number: "01", title: "Extraction", subtitle: "Pose, Depth & Segmentation", optional: true },
   { id: "asset_prep", number: "02", title: "Asset Prep", subtitle: "Target Avatar & Background (FLUX)", optional: true },
-  { id: "video_gen", number: "03", title: "Video Generator", subtitle: "Character replacement and generation", optional: true },
-  { id: "narration", number: "04", title: "Narration Script", subtitle: "Draft dialogue with Tenet Qwen4", optional: true },
+  { id: "narration", number: "03", title: "Narration Script", subtitle: "Draft dialogue with Tenet Qwen4", optional: true },
+  { id: "video_gen", number: "04", title: "Video Generator", subtitle: "Character replacement and generation", optional: true },
   { id: "lipsync", number: "05", title: "Audio & Lip Sync", subtitle: "InfiniteTalk, Wan S2V & MultiTalk", optional: true },
   { id: "postprocess", number: "06", title: "Post Processing", subtitle: "Motion Smooth, Upscale & FFmpeg Mux", optional: true },
 ];
@@ -81,7 +80,6 @@ export function MediaPipelineStudio({
   onToast,
   onInspectVideo,
 }: MediaPipelineStudioProps) {
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [folders, setFolders] = useState<DriveFolder[]>([]);
   const [activeFolderId, setActiveFolderId] = useState<string>("");
@@ -90,8 +88,6 @@ export function MediaPipelineStudio({
 
   const [files, setFiles] = useState<DriveMediaFile[]>([]);
   const [selectedFileIds, setSelectedFileIds] = useState<string[]>([]);
-  const [kindFilter, setKindFilter] = useState<"all" | "video" | "image" | "audio">("all");
-  const [orientationFilter, setOrientationFilter] = useState<"all" | "landscape" | "portrait">("all");
 
   const [models, setModels] = useState<PipelineModelSpec[]>([]);
   const [scheduler, setScheduler] = useState<InfoelSchedulerStatus | null>(null);
@@ -109,6 +105,7 @@ export function MediaPipelineStudio({
 
   const activeRunId = useRef<string | undefined>(undefined);
   const applyActiveRun = (next: PipelineRun | null) => {
+    if (activeRunId.current !== next?.id) setSelectedFileIds(next?.sourceFileIds ?? []);
     activeRunId.current = next?.id;
     setActiveRun(next);
     if (next) {
@@ -116,8 +113,6 @@ export function MediaPipelineStudio({
     }
   };
 
-  const [loadingLibrary, setLoadingLibrary] = useState(false);
-  const [uploading, setUploading] = useState(false);
   const [submittingStep, setSubmittingStep] = useState(false);
   const [stepError, setStepError] = useState<string | null>(null);
 
@@ -172,7 +167,6 @@ export function MediaPipelineStudio({
   const [runFFmpegMux, setRunFFmpegMux] = useState(true);
 
   const loadStudio = async () => {
-    setLoadingLibrary(true);
     try {
       const runsRes = await api.getPipelineRuns(initialCampaignId, initialProjectId);
       const scopedRuns = initialProjectId
@@ -191,16 +185,8 @@ export function MediaPipelineStudio({
       setModels(modelsRes.models);
       setScheduler(modelsRes.scheduler);
 
-      if (targetFolderId) {
-        const filesRes = await api.getDriveFiles(targetFolderId);
-        setFiles(filesRes.files);
-      }
-
       if (scopedRuns.length > 0) {
         applyActiveRun(scopedRuns[0]);
-        if (scopedRuns[0].sourceFileIds.length > 0) {
-          setSelectedFileIds(scopedRuns[0].sourceFileIds);
-        }
       } else if (canEdit) {
         const created = await api.createPipelineRun({
           title: initialProjectTitle ?? (initialCampaignId ? `Campaign ${initialCampaignId} Media` : "Studio Pipeline"),
@@ -217,8 +203,6 @@ export function MediaPipelineStudio({
       }
     } catch (error: any) {
       onToast(error.message || "Could not load OAIFLow Drive & Pipeline Studio.");
-    } finally {
-      setLoadingLibrary(false);
     }
   };
 
@@ -276,18 +260,18 @@ export function MediaPipelineStudio({
     }
   };
 
-  const refreshFiles = async (folderId: string) => {
-    if (!folderId) return;
-    setLoadingLibrary(true);
-    try {
-      const res = await api.getDriveFiles(folderId);
-      setFiles(res.files);
-    } catch (error: any) {
-      onToast(error.message || "Could not list folder files.");
-    } finally {
-      setLoadingLibrary(false);
+  useEffect(() => {
+    let current = true;
+    const missingIds = selectedFileIds.filter((id) => !files.some((file) => file.id === id));
+    if (missingIds.length) {
+      void Promise.allSettled(missingIds.map((id) => api.getDriveFile(id))).then((results) => {
+        if (!current) return;
+        const loaded = results.flatMap((result) => result.status === "fulfilled" ? [result.value.file] : []);
+        if (loaded.length) setFiles((previous) => [...previous, ...loaded.filter((file) => !previous.some((item) => item.id === file.id))]);
+      });
     }
-  };
+    return () => { current = false; };
+  }, [selectedFileIds]);
 
   // Poll active InfoelAI / Google Flow jobs automatically
   useEffect(() => {
@@ -306,7 +290,6 @@ export function MediaPipelineStudio({
           const label = res.job.provider === "google_flow" ? "Google Flow (Veo)" : "InfoelAI";
           if (res.job.status === "ready") {
             onToast(`${label} completed ${res.job.model}`);
-            if (activeFolderId) void refreshFiles(activeFolderId);
           } else if (res.job.status === "failed") {
             const failMsg = `${label} job failed: ${res.job.error || "worker error"}`;
             setStepError(failMsg);
@@ -321,62 +304,25 @@ export function MediaPipelineStudio({
     return () => window.clearInterval(timer);
   }, [activeRun?.id, activeRun?.jobs.map((j) => `${j.id}:${j.status}`).join(","), activeFolderId]);
 
-  const filteredFiles = useMemo(() => {
-    return files.filter((f) => {
-      if (kindFilter !== "all" && f.kind !== kindFilter) return false;
-      if (orientationFilter !== "all" && f.orientation !== orientationFilter) return false;
-      return true;
-    });
-  }, [files, kindFilter, orientationFilter]);
-
-  const toggleFileSelection = async (file: DriveMediaFile) => {
-    const next = selectedFileIds.includes(file.id)
-      ? selectedFileIds.filter((id) => id !== file.id)
-      : [...selectedFileIds, file.id];
-    setSelectedFileIds(next);
-    if (activeRun && canEdit) {
-      try {
-        const res = await api.updatePipelineRun(activeRun.id, { sourceFileIds: next });
-        applyActiveRun(res.run);
-      } catch {
-        // keep local selection even if offline
-      }
+  const updateSelection = async (ids: string[]) => {
+    setSelectedFileIds(ids);
+    if (!activeRun || !canEdit) return;
+    try {
+      const res = await api.updatePipelineRun(activeRun.id, { sourceFileIds: ids });
+      if (activeRunId.current === res.run.id) applyActiveRun(res.run);
+    } catch (error) {
+      onToast(error instanceof Error ? error.message : "Could not save pipeline inputs.");
     }
   };
 
-  const handleUploadFiles = async (fileList: FileList | null) => {
-    if (!fileList || !fileList.length || !canEdit) return;
-    setUploading(true);
-    try {
-      const uploaded: DriveMediaFile[] = [];
-      for (const item of Array.from(fileList)) {
-        const res = await api.uploadDriveFile(item, activeFolderId || undefined);
-        uploaded.push(res.file);
-      }
-      const uploadedIds = uploaded.map((u) => u.id);
-      const nextSelected = [...uploadedIds, ...selectedFileIds.filter((id) => !uploadedIds.includes(id))];
-      setFiles((prev) => [...uploaded, ...prev]);
-      setSelectedFileIds(nextSelected);
-      setStepError(null);
-      if (activeRun && canEdit) {
-        try {
-          const updated = await api.updatePipelineRun(activeRun.id, {
-            sourceFileIds: nextSelected,
-            folderId: activeFolderId || undefined,
-          });
-          applyActiveRun(updated.run);
-        } catch {
-          // keep local selection if run patch fails
-        }
-      }
-      onToast(`Uploaded ${uploaded.length} asset(s) to OAIFLow Drive`);
-    } catch (error: any) {
-      const msg = error.message || "Upload failed";
-      setStepError(msg);
-      onToast(msg);
-    } finally {
-      setUploading(false);
+  const selectInput = (file: DriveMediaFile) => {
+    if (selectedFileIds.includes(file.id)) return;
+    if (selectedFileIds.length >= 12) {
+      onToast("Remove an input before adding another file. A run can have up to 12 inputs.");
+      return;
     }
+    setFiles((previous) => [file, ...previous.filter((item) => item.id !== file.id)]);
+    void updateSelection([...selectedFileIds, file.id]);
   };
 
   const handleCreateFolder = async () => {
@@ -387,7 +333,6 @@ export function MediaPipelineStudio({
       setActiveFolderId(res.folder.id);
       setNewFolderName("");
       setShowNewFolderInput(false);
-      await refreshFiles(res.folder.id);
       onToast(`Drive folder "${res.folder.name}" ready`);
     } catch (error: any) {
       onToast(error.message || "Could not create folder");
@@ -460,7 +405,9 @@ export function MediaPipelineStudio({
         setRuns((prev) => prev.map((item) => item.id === updated.id ? updated : item));
         if (activeRunId.current === run.id) {
           applyActiveRun(updated);
-          setActiveStep("lipsync");
+          if (videoProvider === "infoelai") setWanModel("minimax-h3");
+          else if (!veoModel.startsWith("veo-3.1-")) setVeoModel("veo-3.1-generate-preview");
+          setActiveStep("video_gen");
         }
       }
     } catch (error) {
@@ -659,6 +606,22 @@ export function MediaPipelineStudio({
     return undefined;
   };
 
+  const narrationForRender = activeRun?.steps.narration !== "skipped" ? activeRun?.narration : undefined;
+  const supportsDialogue = videoProvider === "google_flow" ? veoModel.startsWith("veo-3.1-") : wanModel === "minimax-h3";
+
+  const scopedRuns = activeRun ? [activeRun, ...runs.filter((run) => run.id !== activeRun.id)] : runs;
+  const queueRows: GpuQueueJobItem[] = [...(gpuQueue?.items ?? [])];
+  const visibleJobs = new Map(scopedRuns.flatMap((run) => run.jobs.map((job) => [job.id, { run, job }] as const)));
+  for (const [id, { run, job }] of visibleJobs) {
+    if (queueRows.some((item) => item.id === id)) continue;
+    queueRows.push({
+      id, source: job.provider === "google_flow" ? "google_flow" : "vision-ai",
+      model: job.model, status: job.status, position: job.queuePosition ?? -1,
+      step: job.step, runId: run.id, label: run.title, enqueuedAt: job.createdAt,
+      finishedAt: job.finishedAt, error: job.error,
+    });
+  }
+
   const stepModels = (step: PipelineStepId, providerFilter?: VideoGenProvider) =>
     models.filter((m) => m.step === step && (!providerFilter || (m.provider ?? "infoelai") === providerFilter));
 
@@ -716,7 +679,6 @@ export function MediaPipelineStudio({
               value={activeFolderId}
               onChange={(e) => {
                 setActiveFolderId(e.target.value);
-                void refreshFiles(e.target.value);
               }}
             >
               {folders.map((folder) => (
@@ -785,114 +747,50 @@ export function MediaPipelineStudio({
             </a>
           )}
 
-          {canEdit && (
-            <>
-              <input
-                ref={fileInputRef}
-                type="file"
-                multiple
-                accept="image/*,video/*,audio/*"
-                style={{ display: "none" }}
-                onChange={(e) => {
-                  void handleUploadFiles(e.target.files);
-                  e.target.value = "";
-                }}
-              />
-              <button
-                type="button"
-                className="btn-primary"
-                disabled={uploading}
-                onClick={() => fileInputRef.current?.click()}
-              >
-                <Upload size={15} />
-                <span>{uploading ? "Uploading..." : "Upload to OAIFLow Drive"}</span>
-              </button>
-            </>
-          )}
         </div>
       </div>
 
-      {/* Main Split: Preview-Rich Drive Library (Left) + 5-Step Optional Pipeline (Right) */}
       <div className="pipeline-workspace-grid">
-        <section className="drive-library-pane">
+        <section className="drive-library-pane" aria-label="Pipeline inputs">
           <div className="library-toolbar">
             <div>
-              <h2>OAIFLow Drive Media Library</h2>
-              <p>Hover videos to preview on desktop, hold on mobile. Click to select one or multiple inputs.</p>
+              <h2>Pipeline inputs</h2>
+              <p>Upload a file or choose an existing video, image, or audio file.</p>
             </div>
-            <div className="library-filters">
-              <select
-                aria-label="Filter media kind"
-                className="filter-select"
-                value={kindFilter}
-                onChange={(e) => setKindFilter(e.target.value as any)}
-              >
-                <option value="all">All Media ({files.length})</option>
-                <option value="video">Videos</option>
-                <option value="image">Images</option>
-                <option value="audio">Audio</option>
-              </select>
-              <select
-                aria-label="Filter orientation"
-                className="filter-select"
-                value={orientationFilter}
-                onChange={(e) => setOrientationFilter(e.target.value as any)}
-              >
-                <option value="all">All Orientations</option>
-                <option value="landscape">Landscape (16:9)</option>
-                <option value="portrait">Portrait (9:16)</option>
-              </select>
-              <button
-                type="button"
-                className="icon-btn"
-                onClick={() => activeFolderId && void refreshFiles(activeFolderId)}
-                title="Refresh OAIFLow Drive folder"
-              >
-                <RefreshCw size={15} className={loadingLibrary ? "spin" : ""} />
-              </button>
-            </div>
+            {canEdit && (
+              <OaiflowFileControl
+                folderId={activeFolderId}
+                defaultFolderName={initialFolderName}
+                onMediaSelect={selectInput}
+              />
+            )}
           </div>
-
           {selectedFileIds.length > 0 && (
-            <div className="selection-summary-bar">
-              <span>
-                <strong>{selectedFileIds.length}</strong> asset{selectedFileIds.length > 1 ? "s" : ""} selected for pipeline
-              </span>
-              <button
-                type="button"
-                className="action-btn-sm"
-                onClick={() => setSelectedFileIds([])}
-              >
-                <X size={12} /> Clear selection
-              </button>
-            </div>
-          )}
-
-          {filteredFiles.length === 0 ? (
-            <div className="library-empty-state">
-              <Layers size={32} />
-              <h3>No media in this OAIFLow Drive folder yet</h3>
-              <p>Upload reference videos, portraits, or audio, or generate assets directly in Step 2 and Step 3.</p>
-            </div>
-          ) : (
-            <div className="drive-media-masonry">
-              {filteredFiles.map((file) => (
-                <VideoPreviewCard
-                  key={file.id}
-                  file={file}
-                  selectedIndex={selectedFileIds.indexOf(file.id)}
-                  onToggleSelect={(f) => void toggleFileSelection(f)}
-                  roleBadge={roleForFile(file.id)}
-                  onInspect={(f) => {
-                    if (f.kind === "video" && onInspectVideo) {
-                      onInspectVideo({ title: f.filename, url: f.streamUrl });
-                    } else {
-                      window.open(f.streamUrl, "_blank", "noopener,noreferrer");
-                    }
-                  }}
-                />
-              ))}
-            </div>
+            <>
+              <div className="selection-summary-bar">
+                <strong>{selectedFileIds.length} selected</strong>
+                {canEdit && <button type="button" className="action-btn-sm" onClick={() => void updateSelection([])}>Clear selection</button>}
+              </div>
+              <div className="drive-media-masonry">
+                {selectedFileIds.map((id, index) => {
+                  const file = files.find((item) => item.id === id);
+                  return file ? (
+                    <VideoPreviewCard
+                      key={id}
+                      file={file}
+                      selectedIndex={index}
+                      roleBadge={roleForFile(id)}
+                      onToggleSelect={() => { if (canEdit) void updateSelection(selectedFileIds.filter((value) => value !== id)); }}
+                      onInspect={(item) => {
+                        if (item.kind === "video" && onInspectVideo) onInspectVideo({ title: item.filename, url: item.streamUrl });
+                        else window.open(item.streamUrl, "_blank", "noopener,noreferrer");
+                      }}
+                    />
+                  ) : <button key={id} type="button" className="btn-secondary" disabled={!canEdit}
+                    onClick={() => void updateSelection(selectedFileIds.filter((value) => value !== id))}>Remove input {index + 1}</button>;
+                })}
+              </div>
+            </>
           )}
         </section>
 
@@ -909,7 +807,7 @@ export function MediaPipelineStudio({
                 value={activeRun?.id || ""}
                 onChange={(e) => {
                   const found = runs.find((r) => r.id === e.target.value);
-                  if (found) setActiveRun(found);
+                  if (found) applyActiveRun(found);
                 }}
               >
                 {runs.map((r) => (
@@ -1256,16 +1154,68 @@ export function MediaPipelineStudio({
               </div>
             )}
 
+            {activeStep === "narration" && (
+              <div className="step-panel">
+                <div className="step-title-block">
+                  <Mic size={18} />
+                  <div>
+                    <h3>Step 3 · Narration Script</h3>
+                    <p>Draft spoken dialogue with Tenet Qwen4 and edit it before saving. The saved script feeds Lip Sync and a MiniMax H3 render.</p>
+                  </div>
+                </div>
+                <div className="form-group">
+                  <label className="form-label" htmlFor="narration-brief">Narration brief</label>
+                  <textarea id="narration-brief" className="form-textarea" rows={3} maxLength={2000}
+                    placeholder="Describe the speaker, message, and tone. Leave blank to use the video prompt."
+                    value={narrationBrief} onChange={(event) => setNarrationBrief(event.target.value)} />
+                </div>
+                <div className="form-row-2">
+                  <div className="form-group">
+                    <label className="form-label" htmlFor="narration-language">Speech language</label>
+                    <select id="narration-language" className="form-select" value={ttsLanguage}
+                      onChange={(event) => setTtsLanguage(event.target.value === "ro" ? "ro" : "en")}>
+                      <option value="en">English</option>
+                      <option value="ro">Romanian</option>
+                    </select>
+                  </div>
+                  <div className="form-group">
+                    <label className="form-label">Target duration</label>
+                    <span>{durationSeconds} seconds from Video Generator</span>
+                  </div>
+                </div>
+                <div className="form-group">
+                  <label className="form-label" htmlFor="narration-script">Dialogue script</label>
+                  <textarea id="narration-script" className="form-textarea" rows={5} maxLength={2000}
+                    disabled={submittingStep} value={ttsText} onChange={(event) => setTtsText(event.target.value)} />
+                </div>
+                <div className="step-actions-row">
+                  <button type="button" className="btn-secondary" disabled={submittingStep}
+                    onClick={() => void handleSkipStep("narration")}>Skip to Video Generator</button>
+                  <button type="button" className="btn-secondary"
+                    disabled={!canEdit || submittingStep || !quotaAllowed || !(narrationBrief.trim() || videoPrompt.trim())}
+                    onClick={() => void handleNarration(true)}>Draft with Qwen4</button>
+                  <button type="button" className="btn-primary" disabled={!canEdit || submittingStep || !ttsText.trim()}
+                    onClick={() => void handleNarration(false)}>Save script and continue</button>
+                </div>
+              </div>
+            )}
+
             {activeStep === "video_gen" && (
               <div className="step-panel">
                 <div className="step-title-block">
                   <Play size={18} />
                   <div>
-                    <h3>Step 3 · Video Replacement</h3>
+                    <h3>Step 4 · Video Replacement</h3>
                     <p>Toggle between local InfoelAI (Wan 2.2) or your Google Flow / Veo API credits for higher-fidelity replacement shots.</p>
                   </div>
                 </div>
 
+                {narrationForRender && (
+                  <div className="selection-summary-bar">
+                    <span>{supportsDialogue ? "Saved narration will be sent with this render." : "Choose MiniMax H3 or Veo 3.1 to render the saved dialogue."}</span>
+                    <button type="button" className="action-btn-sm" onClick={() => setActiveStep("narration")}>Edit narration</button>
+                  </div>
+                )}
                 <div className="video-provider-toggle" role="group" aria-label="Video replacement provider">
                   <button
                     type="button"
@@ -1443,16 +1393,16 @@ export function MediaPipelineStudio({
                 </div>
 
                 <div className="step-actions-row">
-                  <button type="button" className="btn-secondary" onClick={() => setActiveStep("asset_prep")}>
+                  <button type="button" className="btn-secondary" onClick={() => setActiveStep("narration")}>
                     <ArrowLeft size={14} /> Back
                   </button>
                   <button type="button" className="btn-secondary" onClick={() => void handleSkipStep("video_gen")}>
-                    <SkipForward size={14} /> Skip to Narration →
+                    <SkipForward size={14} /> Skip to Lip Sync →
                   </button>
                   <button
                     type="button"
                     className="btn-primary"
-                    disabled={!canEdit || !quotaAllowed || submittingStep}
+                    disabled={!canEdit || !quotaAllowed || submittingStep || Boolean(narrationForRender && !supportsDialogue)}
                     onClick={() => void handleRunStep("video_gen")}
                   >
                     {videoProvider === "google_flow" ? (
@@ -1463,57 +1413,11 @@ export function MediaPipelineStudio({
                       <>
                         <Play size={14} />{" "}
                         {gpuQueue?.gpu.busy
-                          ? `Add WAN to GPU Queue (#${(gpuQueue.gpu.totalPending || 1) + 1})`
-                          : "Queue WAN Render on InfoelAI"}
+                          ? `Add render to GPU Queue (#${(gpuQueue.gpu.totalPending || 1) + 1})`
+                          : "Queue render on InfoelAI"}
                       </>
                     )}
                   </button>
-                </div>
-              </div>
-            )}
-
-            {activeStep === "narration" && (
-              <div className="step-panel">
-                <div className="step-title-block">
-                  <Mic size={18} />
-                  <div>
-                    <h3>Step 4 · Narration Script</h3>
-                    <p>Draft spoken dialogue with Tenet Qwen4 and edit it before saving. The saved script feeds Lip Sync and a MiniMax H3 render.</p>
-                  </div>
-                </div>
-                <div className="form-group">
-                  <label className="form-label" htmlFor="narration-brief">Narration brief</label>
-                  <textarea id="narration-brief" className="form-textarea" rows={3} maxLength={2000}
-                    placeholder="Describe the speaker, message, and tone. Leave blank to use the video prompt."
-                    value={narrationBrief} onChange={(event) => setNarrationBrief(event.target.value)} />
-                </div>
-                <div className="form-row-2">
-                  <div className="form-group">
-                    <label className="form-label" htmlFor="narration-language">Speech language</label>
-                    <select id="narration-language" className="form-select" value={ttsLanguage}
-                      onChange={(event) => setTtsLanguage(event.target.value === "ro" ? "ro" : "en")}>
-                      <option value="en">English</option>
-                      <option value="ro">Romanian</option>
-                    </select>
-                  </div>
-                  <div className="form-group">
-                    <label className="form-label">Target duration</label>
-                    <span>{durationSeconds} seconds from Video Generator</span>
-                  </div>
-                </div>
-                <div className="form-group">
-                  <label className="form-label" htmlFor="narration-script">Dialogue script</label>
-                  <textarea id="narration-script" className="form-textarea" rows={5} maxLength={2000}
-                    disabled={submittingStep} value={ttsText} onChange={(event) => setTtsText(event.target.value)} />
-                </div>
-                <div className="step-actions-row">
-                  <button type="button" className="btn-secondary" disabled={submittingStep}
-                    onClick={() => void handleSkipStep("narration")}>Skip to Lip Sync</button>
-                  <button type="button" className="btn-secondary"
-                    disabled={!canEdit || submittingStep || !quotaAllowed || !(narrationBrief.trim() || videoPrompt.trim())}
-                    onClick={() => void handleNarration(true)}>Draft with Qwen4</button>
-                  <button type="button" className="btn-primary" disabled={!canEdit || submittingStep || !ttsText.trim()}
-                    onClick={() => void handleNarration(false)}>Save script and continue</button>
                 </div>
               </div>
             )}
@@ -1568,7 +1472,7 @@ export function MediaPipelineStudio({
                 </div>
 
                 <div className="step-actions-row">
-                  <button type="button" className="btn-secondary" onClick={() => setActiveStep("narration")}>
+                  <button type="button" className="btn-secondary" onClick={() => setActiveStep("video_gen")}>
                     <ArrowLeft size={14} /> Back
                   </button>
                   <button type="button" className="btn-secondary" onClick={() => void handleSkipStep("lipsync")}>
@@ -1689,9 +1593,13 @@ export function MediaPipelineStudio({
               </span>
             </div>
 
-            {gpuQueue && gpuQueue.items.length > 0 ? (
+            {queueRows.length > 0 ? (
               <div className="queue-job-list">
-                {gpuQueue.items.map((item) => (
+                {queueRows.map((item) => {
+                  const visible = visibleJobs.get(item.id);
+                  const files = visible?.job.outputs?.length ? visible.job.outputs
+                    : visible?.job.fileId ? [{ fileId: visible.job.fileId, label: "Generated file" }] : [];
+                  return (
                   <div key={`${item.source}:${item.id}`} className={`queue-job-row status-${item.status} source-${item.source}`}>
                     <div className="queue-job-main">
                       <div className="queue-job-badges">
@@ -1709,7 +1617,17 @@ export function MediaPipelineStudio({
                         </span>
                         <strong>{item.model}</strong>
                       </div>
-                      <small>{item.label}</small>
+                      <small>{item.step ? `${STEP_ORDER.find((stage) => stage.id === item.step)?.title ?? item.step} · ` : ""}{item.label}</small>
+                      {files.length > 0 && (
+                        <ul className="queue-output-files" aria-label="Task output files">
+                          {files.map(({ fileId, label }) => {
+                            const url = visible?.run.importedMedia?.[fileId]
+                              ? `/api/v1/pipeline/runs/${encodeURIComponent(visible.run.id)}/media/${encodeURIComponent(fileId)}`
+                              : `/api/v1/drive/files/${encodeURIComponent(fileId)}/stream?variant=original`;
+                            return <li key={fileId}><a href={url} target="_blank" rel="noopener noreferrer">{label}</a></li>;
+                          })}
+                        </ul>
+                      )}
                       {item.waitingReason && item.status === "waiting_gpu" && (
                         <small className="queue-waiting-reason">{item.waitingReason}</small>
                       )}
@@ -1733,21 +1651,8 @@ export function MediaPipelineStudio({
                       )}
                     </div>
                   </div>
-                ))}
-              </div>
-            ) : activeRun && activeRun.jobs.length > 0 ? (
-              <div className="queue-job-list">
-                {activeRun.jobs.slice(0, 6).map((job) => (
-                  <div key={job.id} className={`queue-job-row status-${job.status}`}>
-                    <div>
-                      <strong>{job.model}</strong>
-                      <small>{job.step.replace("_", " ")}</small>
-                    </div>
-                    <span className={`job-pill ${job.status}`}>
-                      {job.status === "waiting_gpu" ? "Waiting GPU" : job.status}
-                    </span>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             ) : (
               <p className="queue-empty-note">No jobs currently running or waiting on InfoelAI GPU.</p>

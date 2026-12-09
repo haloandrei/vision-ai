@@ -16,11 +16,15 @@ export interface OaiflowCoverValue {
 export function OaiflowFileControl({
   value,
   onChange,
+  onMediaSelect,
+  folderId,
   defaultFolderName = "Vision AI Studio",
 }: {
-  value: OaiflowCoverValue;
-  onChange: (next: OaiflowCoverValue) => void;
+  value?: OaiflowCoverValue;
+  onChange?: (next: OaiflowCoverValue) => void;
   defaultFolderName?: string;
+  folderId?: string;
+  onMediaSelect?: (file: DriveMediaFile) => void;
 }) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -36,15 +40,15 @@ export function OaiflowFileControl({
     setError("");
     try {
       let targetId = folderId || activeFolderId;
-      if (!targetId) {
+      if (!folders.length || !targetId) {
         const folderRes = await api.getDriveFolders(defaultFolderName);
         setFolders(folderRes.folders);
-        targetId = folderRes.designatedFolder?.id || folderRes.folders[0]?.id || "";
-        setActiveFolderId(targetId);
+        targetId = targetId || folderRes.designatedFolder?.id || folderRes.folders[0]?.id || "";
       }
       if (targetId) {
+        setActiveFolderId(targetId);
         const listRes = await api.getDriveFiles(targetId);
-        setFiles(listRes.files.filter((f) => f.kind === "image" || f.kind === "video"));
+        setFiles(listRes.files.filter((f) => f.kind === "image" || f.kind === "video" || (Boolean(onMediaSelect) && f.kind === "audio")));
       }
     } catch (err: any) {
       setError(err.message || "Could not load OAIFLow Drive files.");
@@ -55,12 +59,13 @@ export function OaiflowFileControl({
 
   useEffect(() => {
     if (pickerOpen) {
-      void loadDriveFiles();
+      void loadDriveFiles(folderId);
     }
   }, [pickerOpen]);
 
   const applyDriveFile = (file: DriveMediaFile) => {
-    onChange({
+    onMediaSelect?.(file);
+    onChange?.({
       thumbnailUrl: file.kind === "video" ? file.posterUrl : file.streamUrl,
       videoUrl: file.kind === "video" ? file.streamUrl : "",
       filename: file.filename,
@@ -76,14 +81,14 @@ export function OaiflowFileControl({
     setUploading(true);
     setError("");
     try {
-      let folderId = activeFolderId;
-      if (!folderId) {
+      let uploadFolderId = folderId || activeFolderId;
+      if (!uploadFolderId) {
         const folderRes = await api.getDriveFolders(defaultFolderName);
         setFolders(folderRes.folders);
-        folderId = folderRes.designatedFolder?.id || folderRes.folders[0]?.id || "";
-        setActiveFolderId(folderId);
+        uploadFolderId = folderRes.designatedFolder?.id || folderRes.folders[0]?.id || "";
+        setActiveFolderId(uploadFolderId);
       }
-      const res = await api.uploadDriveFile(selected, folderId || undefined);
+      const res = await api.uploadDriveFile(selected, uploadFolderId || undefined);
       applyDriveFile(res.file);
     } catch (err: any) {
       setError(err.message || "Upload to OAIFLow Drive failed.");
@@ -94,7 +99,7 @@ export function OaiflowFileControl({
 
   return (
     <div className="oaiflow-file-control">
-      {value.thumbnailUrl ? (
+      {value && (value.thumbnailUrl ? (
         <div className="oaiflow-cover-preview">
           <img src={value.thumbnailUrl} alt={value.filename || "Project cover"} />
           <div className="oaiflow-cover-meta">
@@ -102,7 +107,7 @@ export function OaiflowFileControl({
             <button
               type="button"
               className="action-btn-sm"
-              onClick={() => onChange({ thumbnailUrl: "", videoUrl: "", filename: undefined })}
+              onClick={() => onChange?.({ thumbnailUrl: "", videoUrl: "", filename: undefined })}
             >
               <X size={12} /> Remove
             </button>
@@ -113,13 +118,13 @@ export function OaiflowFileControl({
           <ImageIcon size={20} />
           <span>No cover selected (optional)</span>
         </div>
-      )}
+      ))}
 
       <div className="oaiflow-file-actions">
         <input
           ref={fileInputRef}
           type="file"
-          accept="image/*,video/*"
+          accept={onMediaSelect ? "image/*,video/*,audio/*" : "image/*,video/*"}
           style={{ display: "none" }}
           onChange={(e) => {
             void handleUpload(e.target.files?.[0]);
@@ -152,7 +157,7 @@ export function OaiflowFileControl({
         <div className="modal-overlay" onClick={() => setPickerOpen(false)}>
           <div className="modal-dialog oaiflow-picker-dialog" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
-              <span className="modal-title">Choose cover from OAIFLow Drive</span>
+              <span className="modal-title">{onMediaSelect ? "Choose pipeline media from OAIFLow Drive" : "Choose cover from OAIFLow Drive"}</span>
               <button type="button" onClick={() => setPickerOpen(false)}>
                 <X size={18} />
               </button>
@@ -186,7 +191,7 @@ export function OaiflowFileControl({
 
               {files.length === 0 ? (
                 <div className="library-empty-state">
-                  <p>No images or videos in this OAIFLow Drive folder yet. Upload one directly above.</p>
+                  <p>No supported media in this OAIFLow Drive folder.</p>
                 </div>
               ) : (
                 <div className="drive-media-masonry">
@@ -194,7 +199,7 @@ export function OaiflowFileControl({
                     <VideoPreviewCard
                       key={file.id}
                       file={file}
-                      selectedIndex={value.thumbnailUrl === file.posterUrl || value.thumbnailUrl === file.streamUrl ? 0 : -1}
+                      selectedIndex={value && (value.thumbnailUrl === file.posterUrl || value.thumbnailUrl === file.streamUrl) ? 0 : -1}
                       onToggleSelect={applyDriveFile}
                     />
                   ))}

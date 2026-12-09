@@ -10,6 +10,7 @@ import type {
   DriveOrientation,
   InfoelSchedulerStatus,
   PipelineStepId,
+  PipelineJobOutput,
 } from "../src/types.ts";
 
 export class PipelineServiceError extends Error {
@@ -178,6 +179,13 @@ export async function listDriveFilesInFolder(token: string, folderId: string | n
   if (!res.ok) throw new Error(`OAIFLow files lookup failed (${res.status})`);
   const data = (await res.json()) as { files: any[] };
   return (data.files ?? []).map(mapOaiflowFile);
+}
+
+export async function getDriveFile(token: string, id: string): Promise<DriveMediaFile> {
+  const res = await oaiflowFetch(`/v1/files/${encodeURIComponent(id)}`, token);
+  if (!res.ok) throw new PipelineServiceError(res.status, "DRIVE_FILE_UNAVAILABLE", "Could not read the selected Drive file.");
+  const data = await res.json() as { file: Parameters<typeof mapOaiflowFile>[0] };
+  return mapOaiflowFile(data.file);
 }
 
 export async function uploadDriveFile(
@@ -467,6 +475,30 @@ function mapOaiflowSchedulerError(status: number, rawCode: string, model: string
     "SCHEDULER_ERROR",
     rawCode ? `InfoelAI scheduler rejected request: ${rawCode}` : `InfoelAI scheduler error (HTTP ${status}).`
   );
+}
+
+export function collectJobOutputs(result?: {
+  fileId?: unknown;
+  fileIds?: unknown;
+  audioFileId?: unknown;
+  faceFileId?: unknown;
+  backgroundVideoFileId?: unknown;
+}): PipelineJobOutput[] {
+  const outputs: PipelineJobOutput[] = [];
+  const add = (fileId: unknown, label: string) => {
+    if (typeof fileId === "string" && fileId && !outputs.some((item) => item.fileId === fileId)) {
+      outputs.push({ fileId, label });
+    }
+  };
+  if (!result) return outputs;
+  add(result.audioFileId, "Audio");
+  add(result.faceFileId, "Facial motion");
+  add(result.backgroundVideoFileId, "Source scene");
+  add(result.fileId, "Generated file");
+  if (Array.isArray(result.fileIds)) {
+    result.fileIds.forEach((fileId, index) => add(fileId, `Variant ${index + 1}`));
+  }
+  return outputs;
 }
 
 export async function pollInfoelSchedulerJob(token: string, jobId: string): Promise<any> {

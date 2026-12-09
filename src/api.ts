@@ -304,6 +304,10 @@ export const api = {
     return payload;
   },
 
+  async getDriveFile(id: string): Promise<{ file: DriveMediaFile }> {
+    return request(`/api/v1/drive/files/${encodeURIComponent(id)}`);
+  },
+
   async getPipelineModels(): Promise<{ models: PipelineModelSpec[]; scheduler: InfoelSchedulerStatus }> {
     return request("/api/v1/pipeline/models");
   },

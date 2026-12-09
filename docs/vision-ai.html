@@ -185,7 +185,7 @@
               <li>Choose Wan I2V for image-guided local generation, MiniMax H3 for video with native audio, or Veo for cloud generation.</li>
               <li>Check the opening frame, movement, and framing in the project preview.</li>
             </ol>
-            <p>If the first frame uses the wrong image, check the saved avatar and selected images. Step 3 prefers the saved avatar for its start image.</p>
+            <p>If the first frame uses the wrong image, check the saved avatar and selected images. Step 4 prefers the saved avatar for its start image.</p>
           </div>
         </details>
 
@@ -231,13 +231,13 @@
 
       <section id="pipeline">
         <h2>Media Pipeline</h2>
-        <p>Open <strong>Media Pipeline</strong> from the navigation or a project card. In the <strong>OAIFLow Drive Media Library</strong>, select existing video, image, or audio files. Use <strong>Upload to OAIFLow Drive</strong> to add files from your device.</p>
+        <p>Open <strong>Media Pipeline</strong> from the navigation or a project card. In <strong>Pipeline inputs</strong>, use <strong>Choose from OAIFLow</strong> to open the picker. Use <strong>Upload file</strong> to add video, image, or audio from your device.</p>
         <p>Select portrait or landscape for the output. Use the steps that your clip needs. A later step may need a file from an earlier step or from your media library.</p>
         <ol class="steps">
           <li><strong>Extraction</strong><p>Select a source video. Choose Pose, Depth, or Mask to extract motion, depth maps, or a subject mask. Run the selected extractors together or start each one separately.</p></li>
           <li><strong>Asset Prep</strong><p>Use FLUX.2 to generate an avatar or background from a prompt and any selected references.</p></li>
-          <li><strong>Video Generator</strong><p>Choose InfoelAI for local generation with models such as Wan 2.2 or MiniMax H3. Choose <strong>Google Flow / Veo API</strong> for cloud generation with a configured Gemini API key. Select a model and supply the inputs that it needs.</p></li>
           <li><strong>Narration Script</strong><p>Enter a brief or use the video prompt. Select English or Romanian and draft with Tenet Qwen4. The video duration sets the target length. Edit and save the script before using it.</p></li>
+          <li><strong>Video Generator</strong><p>Choose InfoelAI for local generation with models such as Wan 2.2 or MiniMax H3. Choose <strong>Google Flow / Veo API</strong> for cloud generation with a configured Gemini API key. Select a model and supply the inputs that it needs.</p></li>
           <li><strong>Audio &amp; Lip Sync</strong><p>Select the video and the audio for speech or narration. Choose the lip-sync model and submit the job.</p></li>
           <li><strong>Post Processing</strong><p>Choose a finishing operation such as upscaling or use FFmpeg to combine video and audio.</p></li>
         </ol>
@@ -249,9 +249,9 @@
         <p>A pipeline run stores file IDs for its inputs and outputs. A later step uses the matching file from the run or a selected library file where the interface offers that fallback.</p>
         <ol class="steps">
           <li><strong>Source video → extraction</strong><p>Choose the original clip. Pose, depth, and mask are separate outputs. The run can also store separate face-motion and source-scene clips.</p></li>
-          <li><strong>Avatar and background → video generator</strong><p>Step 2 saves separate avatar and background images. Step 3 prefers the avatar as its start image. Its reference list starts with the avatar and background, then adds selected images up to three.</p></li>
+          <li><strong>Avatar and background → video generator</strong><p>Step 2 saves separate avatar and background images. Step 4 prefers the avatar as its start image. Its reference list starts with the avatar and background, then adds selected images up to three.</p></li>
           <li><strong>Control clips → Wan Animate or VACE</strong><p>Animate uses pose, face, mask, and scene together with the avatar. VACE picks one structural control video and can take a mask. I2V uses a still image. MiniMax H3 accepts an optional first frame.</p></li>
-          <li><strong>Saved narration → MiniMax H3 or lip sync</strong><p>Save the script with the run. For native speech in a new MiniMax H3 render, return to Step 3 after saving. Vision AI includes the dialogue in the video prompt. The lip-sync form uses the same text and language.</p></li>
+          <li><strong>Saved narration → MiniMax H3 or lip sync</strong><p>Save the script with the run. For native speech in a new MiniMax H3 render, continue to Step 4 after saving. Vision AI sends the dialogue to MiniMax H3 or Veo 3.1. The lip-sync form uses the same text and language.</p></li>
           <li><strong>Generated video + narration → lip sync</strong><p>Step 5 prefers the generated video and falls back to a selected video. It prefers the run audio and falls back to selected audio. The form can send narration text and a language where the runtime supports them.</p></li>
           <li><strong>Lip-synced or generated video → final master</strong><p>Step 6 tries the lip-synced clip first, then the generated clip, then a selected video. FFmpeg can use the run audio. A successful finish saves the final video separately.</p></li>
         </ol>
@@ -332,7 +332,7 @@
           <dt>Waiting GPU</dt><dd>The job is waiting for its turn or for the owner’s session.</dd>
           <dt>Queued</dt><dd>The Infoel scheduler accepted the job.</dd>
           <dt>Running</dt><dd>A worker is processing the job. The GPU banner shows the live lock holder.</dd>
-          <dt>Ready</dt><dd>The job finished. Check the pipeline or the project for its output.</dd>
+          <dt>Ready</dt><dd>The job finished. Open its output files on the task row.</dd>
           <dt>Failed</dt><dd>Read the error beside the job before submitting it again.</dd>
         </dl>
         <p>Use <strong>Cancel</strong> when the queue offers it for a waiting job. Veo jobs run on Google’s service and can appear in the queue alongside local jobs.</p>

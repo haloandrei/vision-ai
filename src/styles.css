@@ -3089,3 +3089,18 @@ a {
     font-weight: 700;
   }
 }
+
+.queue-output-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  list-style: none;
+  padding: 0;
+  margin: 4px 0 0;
+}
+
+.queue-output-files a {
+  color: var(--primary-700);
+  text-decoration: underline;
+  overflow-wrap: anywhere;
+}

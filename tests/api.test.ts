@@ -619,8 +619,16 @@ describe("OAIFLow Drive Media Library & 5-Step InfoelAI Pipeline", () => {
         if (body.model === "dwpose") {
           return new Response(JSON.stringify({ error: "model_unavailable" }), { status: 503 });
         }
+        if (body.model === "minimax-h3") {
+          expect(body.prompt).toContain("Speak this dialogue in Romanian: Bună ziua.");
+        }
         submittedToScheduler++;
         return new Response(JSON.stringify({ id: `remote-job-${submittedToScheduler}`, status: "queued", model: body.model, kind: "video" }), { status: 202 });
+      }
+      if (target.endsWith("/v1/infoel-ai/jobs/remote-job-3")) {
+        return Response.json({ status: "ready", result: {
+          fileId: "generated-clip", fileIds: ["generated-clip", "second-clip"], audioFileId: "narration-clip"
+        } });
       }
       return new Response(JSON.stringify({ error: "unexpected" }), { status: 500 });
     };
@@ -674,7 +682,7 @@ describe("OAIFLow Drive Media Library & 5-Step InfoelAI Pipeline", () => {
       const j2 = await request(qApp)
         .post("/api/v1/pipeline/runs/pipe-gpuq/execute")
         .set("Cookie", "oaiflow_access_token=halo_tok")
-        .send({ step: "video_gen", model: "wan2.2-animate-14b", prompt: "Test" })
+        .send({ step: "video_gen", model: "minimax-h3", prompt: "Test" })
         .expect(202);
       expect(j2.body.job.status).toBe("waiting_gpu");
 
@@ -753,6 +761,21 @@ describe("OAIFLow Drive Media Library & 5-Step InfoelAI Pipeline", () => {
         .expect(202);
       expect(unavail.body.job.status).toBe("failed");
       expect(unavail.body.job.error).toContain("not installed or enabled");
+      const video = await request(qApp)
+        .post("/api/v1/pipeline/runs/pipe-gpuq/execute")
+        .set("Cookie", "oaiflow_access_token=halo_tok")
+        .send({ step: "video_gen", model: "minimax-h3", prompt: "Show the coast." })
+        .expect(202);
+      expect(video.body.job.status).toBe("queued");
+      const completed = await request(qApp)
+        .get(`/api/v1/pipeline/runs/pipe-gpuq/jobs/${video.body.job.id}`)
+        .set("Cookie", "oaiflow_access_token=halo_tok")
+        .expect(200);
+      expect(completed.body.job.outputs).toEqual([
+        { fileId: "narration-clip", label: "Audio" },
+        { fileId: "generated-clip", label: "Generated file" },
+        { fileId: "second-clip", label: "Variant 2" }
+      ]);
     } finally {
       globalThis.fetch = origFetch;
       if (prevBypass === undefined) delete process.env.DEV_BYPASS_AUTH;
