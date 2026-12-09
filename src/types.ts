@@ -171,6 +171,7 @@ export type PipelineStepId =
   | "extract"
   | "asset_prep"
   | "video_gen"
+  | "narration"
   | "lipsync"
   | "postprocess";
 
@@ -280,7 +281,8 @@ export interface PipelineRun {
     finalVideoFileId?: string;
     audioFileId?: string;
   };
-  steps: Record<PipelineStepId, PipelineStepStatus>;
+  narration?: { text: string; language: "en" | "ro" };
+  steps: Record<Exclude<PipelineStepId, "narration">, PipelineStepStatus> & Partial<Record<"narration", PipelineStepStatus>>;
   jobs: PipelineJobRecord[];
   createdAt: string;
   updatedAt: string;

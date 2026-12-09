@@ -92,9 +92,15 @@ export function PipelineOutputs({
             </div>
           </section>
         )}
+        {run.narration && (
+          <section className="pipeline-result">
+            <h3>Narration script</h3>
+            <p>{run.narration.text}</p>
+          </section>
+        )}
         {stages.map(({ id, label, outputs }) => {
           const job = run.jobs.find((entry) => entry.step === id);
-          const state = run.steps[id];
+          const state = run.steps[id] ?? "pending";
           const results = outputs.flatMap((output) => {
             const fileId = run.artifacts[output.key];
             return fileId ? [{ ...output, fileId }] : [];

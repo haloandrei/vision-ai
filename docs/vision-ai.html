@@ -1,0 +1,376 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Use Vision AI to track media projects and run the media pipeline.">
+  <title>Vision AI Documentation</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --ink: #172635;
+      --muted: #46576a;
+      --accent: #006458;
+      --line: #d7e3e1;
+      --surface: #eff7f5;
+      font: 100%/1.6 system-ui, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body { overflow-wrap: anywhere; margin: 0; color: var(--ink); background: #fff; }
+    a { color: var(--accent); text-underline-offset: .2em; }
+    a:focus-visible { outline: 2px solid currentColor; outline-offset: 4px; }
+    .skip { position: absolute; transform: translateY(-150%); }
+    .skip:focus { transform: none; background: #fff; padding: .5rem; }
+    .hero { border-top: 5px solid var(--accent); background: var(--surface); }
+    .wrap { max-width: 72rem; margin-inline: auto; padding-inline: clamp(1.25rem, 5vw, 3rem); }
+    .hero .wrap { padding-block: clamp(2rem, 6vw, 4rem); }
+    h1, h2, h3 { line-height: 1.16; }
+    h1 { margin: 0; font-size: clamp(2.4rem, 6vw, 4.2rem); letter-spacing: -.05em; }
+    .hero p { color: var(--muted); max-width: 54ch; font-size: 1.14rem; }
+    .launch { display: inline-block; color: #fff; background: var(--accent); border-radius: .4rem; padding: .6rem 1rem; text-decoration: none; font-weight: 650; }
+    .layout { display: grid; grid-template-columns: 12rem minmax(0, 1fr); gap: clamp(1.5rem, 5vw, 4rem); padding-block: 2rem 4rem; }
+    nav { align-self: start; position: sticky; top: 1rem; padding-left: 1rem; border-left: 2px solid var(--line); }
+    nav h2 { font-size: 1rem; margin: .25rem 0 .75rem; }
+    nav ul { list-style: none; padding: 0; margin: 0; }
+    nav a { display: inline-block; padding-block: .16rem; }
+    section + section { margin-top: 2.5rem; padding-top: 1.75rem; border-top: 1px solid var(--line); }
+    section { scroll-margin-top: 1rem; }
+    h2 { font-size: clamp(1.5rem, 3vw, 2rem); margin: 0 0 .75rem; letter-spacing: -.025em; }
+    h4 { margin: 1.05rem 0 .25rem; }
+    h4 code { display: inline-block; margin-left: .35rem; color: var(--muted); font-weight: 500; }
+    h4 + p { margin-top: 0; }
+    h3 { font-size: 1.1rem; margin: 1.4rem 0 .45rem; }
+    main p { max-width: 72ch; }
+    li + li { margin-top: .3rem; }
+    .feature-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); gap: .75rem; }
+    .feature { border: 1px solid var(--line); border-radius: .45rem; padding: 1rem; }
+    .feature h3 { margin: 0 0 .45rem; }
+    .feature p { margin: 0; }
+    details { border: 1px solid var(--line); border-radius: .45rem; margin-block: .75rem; }
+    summary { cursor: pointer; padding: .8rem 1rem; font-weight: 700; background: var(--surface); }
+    summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+    .flow { padding: .1rem 1rem .75rem; }
+    .flow ol { padding-left: 1.4rem; }
+    .flow p { margin-block: .7rem; }
+    .steps { padding-left: 1.45rem; }
+    .steps li { padding: .5rem .25rem; }
+    .steps li::marker { color: var(--accent); font-weight: 750; }
+    .steps p { margin: .2rem 0; }
+    .steps strong { display: block; }
+    dl { display: grid; grid-template-columns: minmax(6.5rem, 8rem) minmax(0, 1fr); gap: .5rem 1rem; }
+    dt { font-weight: 700; }
+    dd { margin: 0; }
+    code { overflow-wrap: anywhere; font-size: .92em; }
+    pre { overflow: auto; background: var(--surface); border: 1px solid var(--line); padding: 1rem; border-radius: .45rem; }
+    @media (max-width: 46rem) {
+      .layout { grid-template-columns: minmax(0, 1fr); }
+      nav { position: static; }
+      nav ul { display: flex; flex-wrap: wrap; gap: .15rem 1rem; }
+      nav li { margin: 0; }
+    }
+    @media (max-width: 24rem) {
+      dl { grid-template-columns: minmax(0, 1fr); row-gap: .12rem; }
+      dd { margin-bottom: .6rem; }
+    }
+    @media print {
+      .layout { display: block; padding-block: 1rem; }
+      .hero .wrap { padding-block: 1rem; }
+      nav, .launch, .skip { display: none; }
+      h2, h3, summary { break-after: avoid; }
+      details::details-content { content-visibility: visible; }
+      li, pre { break-inside: avoid; }
+    }
+  </style>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to documentation</a>
+  <header class="hero">
+    <div class="wrap">
+      <h1>Vision AI Documentation</h1>
+      <p>Track content requests, manage media projects, and produce video in the Media Pipeline.</p>
+      <a class="launch" href="https://vision-ai.haloandrei.com">Open Vision AI</a>
+    </div>
+  </header>
+
+  <div class="layout wrap">
+    <nav aria-label="On this page">
+      <h2>On this page</h2>
+      <ul>
+        <li><a href="#start">Get started</a></li>
+        <li><a href="#dashboard">Requests and projects</a></li>
+        <li><a href="#features">Feature guide</a></li>
+        <li><a href="#flows">User flows</a></li>
+        <li><a href="#pipeline">Media Pipeline</a></li>
+        <li><a href="#handoffs">Artifact handoffs</a></li>
+        <li><a href="#models">Model reference</a></li>
+        <li><a href="#queue">GPU queue</a></li>
+        <li><a href="#access">Roles and access</a></li>
+        <li><a href="#troubleshooting">Troubleshooting</a></li>
+        <li><a href="#development">Local development</a></li>
+      </ul>
+    </nav>
+
+    <main id="main" tabindex="-1">
+      <section id="start">
+        <h2>Get started</h2>
+        <ol>
+          <li>Sign in with the Google or email option for your haloandrei.com account.</li>
+          <li>Select your organization. If you have an invite code, select <strong>Join with Invite Code</strong>.</li>
+          <li>Select <strong>New Project</strong> and enter a title.</li>
+          <li>To add a cover, upload a file or choose one from OAIFLow Drive.</li>
+          <li>Select <strong>Create Project</strong>.</li>
+        </ol>
+      </section>
+
+      <section id="dashboard">
+        <h2>Requests and projects</h2>
+        <h3>Track a content request</h3>
+        <p>Open <strong>Requests</strong> and select <strong>Create Request</strong>. Enter the title, requester, and assigned production team. Use <strong>Brief</strong>, <strong>Review</strong>, and <strong>Assign</strong> to track its stage. The request status tracks decisions such as awaiting approval, in revision, or completed.</p>
+        <h3>Track a media project</h3>
+        <p>Open <strong>Projects</strong> to see covers, due dates, teams, and progress by production phase. Edit a project to update its details and visibility. Select a pipeline step on a project card to open that step for the project.</p>
+      </section>
+
+      <section id="features">
+        <h2>Feature guide</h2>
+        <div class="feature-grid">
+          <article class="feature"><h3>Dashboard and requests</h3><p>Review incoming requests and their assigned production teams. Use Requests to update the brief, review, or assignment stage. Use Notifications to find recent activity.</p></article>
+          <article class="feature"><h3>Project dashboard</h3><p>Find projects by title, team, or phase. Open a project to see its cover, due date, progress, and media. Use a step button on the project card to open the corresponding pipeline stage.</p></article>
+          <article class="feature"><h3>OAIFLow Drive Media Library</h3><p>Browse folders, preview media, and select several files for a run. Upload clips, still images, or audio under your OAIFLow account.</p></article>
+          <article class="feature"><h3>Pipeline runs and previews</h3><p>A project can have multiple runs. Select a run in the output panel to inspect its source, control clips, generated video, and other available outputs.</p></article>
+          <article class="feature"><h3>Provider and queue controls</h3><p>Choose InfoelAI or Google Flow in the video step. Follow job status in the queue. Cancel a waiting job when the queue offers the action.</p></article>
+          <article class="feature"><h3>Organization access</h3><p>Switch organizations from the account menu. Admins can invite teammates and assign roles. Project settings control which viewers can open private projects.</p></article>
+        </div>
+      </section>
+
+      <section id="flows">
+        <h2>User flows</h2>
+        <p>Open a flow to see the required account, the decisions to make, and the result to check.</p>
+
+        <details open>
+          <summary>Producer · Review a request and set up a project</summary>
+          <div class="flow">
+            <p>Use an Admin or Associate account in the organization that owns the request.</p>
+            <ol>
+              <li>Open <strong>Requests</strong> and select the brief. If it is missing, select <strong>Create Request</strong>.</li>
+              <li>Set the review stage and record the request status. If it needs changes, mark it <strong>In Revision</strong>.</li>
+              <li>Assign the request to a production team when the brief is ready.</li>
+              <li>Create the media project and add a cover if one is available.</li>
+              <li>Edit the project to add its team, due date, progress, and visibility.</li>
+            </ol>
+            <p>Check that the request has the intended stage and that the project appears under the correct organization. The request and project have separate records.</p>
+          </div>
+        </details>
+
+        <details>
+          <summary>Editor · Replace a character while retaining the source scene</summary>
+          <div class="flow">
+            <p>Use a quota-enabled account. Gather a short source video and an image of the replacement character.</p>
+            <ol>
+              <li>Open the project’s pipeline and upload or select the source clip.</li>
+              <li>Run Pose and Mask in <strong>Extraction</strong>. Check the pose, face-motion, mask, and source-scene files before starting the render.</li>
+              <li>Generate or select an avatar image in <strong>Asset Prep</strong>.</li>
+              <li>Choose <strong>Wan 2.2 Animate 14B</strong> and specify a two- to five-second shot.</li>
+              <li>Preview the replacement clip. Use post processing if the delivery needs a different frame rate, aspect ratio, or audio track.</li>
+            </ol>
+            <p>If a required control clip is missing, supply it before rendering. For less constrained generation, use the VACE or image-to-video workflow and check its input requirements.</p>
+          </div>
+        </details>
+
+        <details>
+          <summary>Editor · Turn a still image into a video</summary>
+          <div class="flow">
+            <ol>
+              <li>Select a portrait, product image, or background in OAIFLow Drive. You can also generate a still with FLUX.2.</li>
+              <li>Open <strong>Video Generator</strong> and describe the motion you want.</li>
+              <li>Choose Wan I2V for image-guided local generation, MiniMax H3 for video with native audio, or Veo for cloud generation.</li>
+              <li>Check the opening frame, movement, and framing in the project preview.</li>
+            </ol>
+            <p>If the first frame uses the wrong image, check the saved avatar and selected images. Step 3 prefers the saved avatar for its start image.</p>
+          </div>
+        </details>
+
+        <details>
+          <summary>Editor · Prepare a delivery video from existing media</summary>
+          <div class="flow">
+            <ol>
+              <li>Select the video you want to finish. If the run already has a generated or lip-synced clip, check which one post processing will use.</li>
+              <li>Open <strong>Post Processing</strong> and choose <strong>FFmpeg Mastering &amp; Audio Mux</strong>.</li>
+              <li>Set the aspect ratio and frame rate. Check whether the run audio is the track you want.</li>
+              <li>Submit the job and open <strong>Final video</strong> in the project preview when it is ready.</li>
+            </ol>
+            <p>Check both picture and sound. Keep the final video separate from the source and intermediate clips.</p>
+          </div>
+        </details>
+
+        <details>
+          <summary>Editor · Resume a render and recover from a failed job</summary>
+          <div class="flow">
+            <ol>
+              <li>Open the same organization and Media Pipeline with the account that submitted the job.</li>
+              <li>Check the job status and its waiting reason or error.</li>
+              <li>If the GPU is busy, leave the job in the queue. If the queue is waiting for the owner’s session, sign in as the job owner.</li>
+              <li>If the job failed, inspect the input for that stage and read the model requirements before resubmitting.</li>
+              <li>When the job is ready, select its run in the project preview and check the output.</li>
+            </ol>
+          </div>
+        </details>
+
+        <details>
+          <summary>Admin and reviewer · Share a private project</summary>
+          <div class="flow">
+            <ol>
+              <li>In <strong>Manage Team &amp; Invites</strong>, create a role invite for the reviewer.</li>
+              <li>Set the project visibility to <strong>Private</strong>.</li>
+              <li>Add the reviewer’s sign-in email to <strong>Allowed Viewer Emails</strong>.</li>
+              <li>Have the reviewer join the organization with the invite and open <strong>Projects</strong>.</li>
+            </ol>
+            <p>The reviewer can open the project and inspect available previews. If the project is missing, check the active organization and the sign-in email.</p>
+          </div>
+        </details>
+      </section>
+
+      <section id="pipeline">
+        <h2>Media Pipeline</h2>
+        <p>Open <strong>Media Pipeline</strong> from the navigation or a project card. In the <strong>OAIFLow Drive Media Library</strong>, select existing video, image, or audio files. Use <strong>Upload to OAIFLow Drive</strong> to add files from your device.</p>
+        <p>Select portrait or landscape for the output. Use the steps that your clip needs. A later step may need a file from an earlier step or from your media library.</p>
+        <ol class="steps">
+          <li><strong>Extraction</strong><p>Select a source video. Choose Pose, Depth, or Mask to extract motion, depth maps, or a subject mask. Run the selected extractors together or start each one separately.</p></li>
+          <li><strong>Asset Prep</strong><p>Use FLUX.2 to generate an avatar or background from a prompt and any selected references.</p></li>
+          <li><strong>Video Generator</strong><p>Choose InfoelAI for local generation with models such as Wan 2.2 or MiniMax H3. Choose <strong>Google Flow / Veo API</strong> for cloud generation with a configured Gemini API key. Select a model and supply the inputs that it needs.</p></li>
+          <li><strong>Narration Script</strong><p>Enter a brief or use the video prompt. Select English or Romanian and draft with Tenet Qwen4. The video duration sets the target length. Edit and save the script before using it.</p></li>
+          <li><strong>Audio &amp; Lip Sync</strong><p>Select the video and the audio for speech or narration. Choose the lip-sync model and submit the job.</p></li>
+          <li><strong>Post Processing</strong><p>Choose a finishing operation such as upscaling or use FFmpeg to combine video and audio.</p></li>
+        </ol>
+        <p>Open the project to preview available outputs. A run can contain pose and mask videos, generated assets, narration, a replacement clip, and a final video.</p>
+      </section>
+
+      <section id="handoffs">
+        <h2>Artifact handoffs</h2>
+        <p>A pipeline run stores file IDs for its inputs and outputs. A later step uses the matching file from the run or a selected library file where the interface offers that fallback.</p>
+        <ol class="steps">
+          <li><strong>Source video → extraction</strong><p>Choose the original clip. Pose, depth, and mask are separate outputs. The run can also store separate face-motion and source-scene clips.</p></li>
+          <li><strong>Avatar and background → video generator</strong><p>Step 2 saves separate avatar and background images. Step 3 prefers the avatar as its start image. Its reference list starts with the avatar and background, then adds selected images up to three.</p></li>
+          <li><strong>Control clips → Wan Animate or VACE</strong><p>Animate uses pose, face, mask, and scene together with the avatar. VACE picks one structural control video and can take a mask. I2V uses a still image. MiniMax H3 accepts an optional first frame.</p></li>
+          <li><strong>Saved narration → MiniMax H3 or lip sync</strong><p>Save the script with the run. For native speech in a new MiniMax H3 render, return to Step 3 after saving. Vision AI includes the dialogue in the video prompt. The lip-sync form uses the same text and language.</p></li>
+          <li><strong>Generated video + narration → lip sync</strong><p>Step 5 prefers the generated video and falls back to a selected video. It prefers the run audio and falls back to selected audio. The form can send narration text and a language where the runtime supports them.</p></li>
+          <li><strong>Lip-synced or generated video → final master</strong><p>Step 6 tries the lip-synced clip first, then the generated clip, then a selected video. FFmpeg can use the run audio. A successful finish saves the final video separately.</p></li>
+        </ol>
+        <h3>Example workflows</h3>
+        <ul>
+          <li><strong>Replace a character.</strong> Prepare the avatar, pose, face, mask, and scene assets. Generate with Wan Animate. Master the replacement clip with FFmpeg.</li>
+          <li><strong>Animate a product image.</strong> Select a product still and write a motion prompt. Choose Wan I2V, MiniMax H3, or Veo. Skip extraction if you only need an image-guided result.</li>
+          <li><strong>Create a text-driven clip.</strong> Use an empty image selection and a prompt with Wan T2V. Preview the generated clip before choosing any finishing step.</li>
+        </ul>
+      </section>
+
+      <section id="models">
+        <h2>Model reference</h2>
+        <p>The entries below cover the Vision AI model catalog. InfoelAI can run the models enabled on its worker. Veo requires a configured Gemini API key and access to the chosen model.</p>
+        <h3>Extraction</h3>
+        <h4>DWPose WholeBody <code>dwpose</code></h4>
+        <p>Detects and draws body, hand, and face landmarks from the source clip. The pose video controls motion in Wan Animate or VACE. Use a separate facial-motion video where Animate requires one.</p>
+        <h4>Depth Anything 3 <code>depth-anything-3</code></h4>
+        <p>Estimates relative scene depth from the source video. The depth video can guide VACE when the run has no pose video.</p>
+        <h4>Video Depth Anything V2 <code>depth-anything-v2</code></h4>
+        <p>Estimates depth across video frames to produce a depth-control video. Use this as an alternative to Depth Anything 3.</p>
+        <h4>SAM 3 <code>sam3</code></h4>
+        <p>Segments and tracks the subject across the source clip. The resulting mask identifies the region for Wan Animate or VACE.</p>
+        <h4>SAM 2.1 Hiera <code>sam2.1</code></h4>
+        <p>Segments a subject and propagates the mask across frames. Use the resulting mask video as an alternative to SAM 3.</p>
+        <h3>Asset preparation</h3>
+        <h4>FLUX.2 [klein] 4B <code>flux2-klein-4b</code></h4>
+        <p>Generates an image from the prompt on InfoelAI. The selected asset role saves it as the avatar or the background. The video step can use it as an opening frame or reference.</p>
+        <h4>FLUX.2 [dev] <code>flux2-dev</code></h4>
+        <p>Uses a larger image model for private evaluation. The catalog describes multi-reference editing. The local pipeline worker sends prompts and dimensions to its image renderer.</p>
+        <h3>Video generation</h3>
+        <h4>Wan 2.2 Animate 14B <code>wan2.2-animate-14b</code></h4>
+        <p>Transfers a source performance to an avatar. Supply an avatar image, pose video, facial-motion video, mask, and source-scene video. The worker accepts shots of two to five seconds.</p>
+        <h4>Wan 2.2 VACE 14B <code>wan2.2-vace-14b</code></h4>
+        <p>Generates a video with structural control. The worker uses one control video, in order of preference: pose, depth, then source. It can also use a mask and one reference image.</p>
+        <h4>Wan 2.1 VACE 1.3B <code>wan2.1-vace-1.3b</code></h4>
+        <p>Uses the same VACE inputs with a smaller model for previews. Use it to test the framing and control inputs before a final render.</p>
+        <h4>Wan 2.2 I2V A14B <code>wan2.2-i2v-a14b</code></h4>
+        <p>Animates a still image with a text prompt. The worker uses the start image or the first reference image to guide the opening frame.</p>
+        <h4>Wan 2.2 T2V A14B <code>wan2.2-t2v-a14b</code></h4>
+        <p>Generates a clip from the text prompt without an image anchor. Both Wan endpoints share a worker path. It selects I2V when an image is present and T2V when it is absent.</p>
+        <h4>MiniMax H3 <code>minimax-h3</code></h4>
+        <p>Generates video and stereo audio together from a prompt and an optional first frame. Vision AI exposes this as a 24 fps video option. Its embedded audio travels with the generated video.</p>
+        <h4>Veo 3.1 Quality <code>veo-3.1-generate-preview</code></h4>
+        <p>Sends the prompt and up to three reference images through the Gemini API. Google renders the clip. Vision AI imports the result into the run.</p>
+        <h4>Veo 3.1 Fast <code>veo-3.1-fast-generate-preview</code></h4>
+        <p>Uses the same cloud workflow with the Fast model. Use it for draft renders. The provider can apply different reference or duration limits.</p>
+        <h4>Veo 2.0 <code>veo-2.0-generate-001</code></h4>
+        <p>Uses a text prompt and, when provided, a single image anchor. Use this option for a straightforward prompt or image-to-video workflow.</p>
+        <h3>Audio and lip sync</h3>
+        <p>These are catalog options. The local worker has no pipeline handler for these four models. The intended output is a lip-synced video for Step 6.</p>
+        <h4>InfiniteTalk <code>infinitetalk</code></h4>
+        <p>Uses speech audio to drive lip movement, head motion, and expression over a longer clip.</p>
+        <h4>Wan 2.2 S2V <code>wan2.2-s2v</code></h4>
+        <p>Uses speech or singing as a condition to synthesize corresponding motion in video.</p>
+        <h4>MultiTalk <code>multitalk</code></h4>
+        <p>Targets dialogue with multiple visible speakers. The model uses speech timing to coordinate speaking characters.</p>
+        <h4>LatentSync 1.6 <code>latentsync-1.6</code></h4>
+        <p>Uses audio-conditioned diffusion to redraw the mouth region of an existing video while preserving the surrounding scene.</p>
+        <h3>Post processing</h3>
+        <p>The local worker implements FFmpeg mastering. The interpolation and upscaling models describe catalog options and need their own worker support. The FFmpeg path does not run those models as part of muxing.</p>
+        <h4>GIMM-VFI <code>gimm-vfi</code></h4>
+        <p>Uses a learned motion representation to synthesize frames between source frames and raise the frame rate.</p>
+        <h4>RIFE <code>rife</code></h4>
+        <p>Estimates motion between adjacent frames and uses it to generate intermediate frames.</p>
+        <h4>SeedVR2 <code>seedvr2</code></h4>
+        <p>Uses diffusion-based video restoration and super-resolution to improve detail across frames.</p>
+        <h4>Real-ESRGAN <code>realesrgan</code></h4>
+        <p>Uses a convolutional super-resolution model to upscale frames. The catalog lists an x4 variant.</p>
+        <h4>FFmpeg Mastering &amp; Audio Mux <code>ffmpeg-mux</code></h4>
+        <p>Takes a source video and optional audio. It crops or scales to the target dimensions, applies the requested frame rate, and creates a delivery MP4.</p>
+      </section>
+
+      <section id="queue">
+        <h2>GPU queue</h2>
+        <p>The <strong>Unified InfoelAI GPU Queue</strong> shows local GPU activity and pipeline jobs. Vision AI and Codex Infoel use the same GPU. You can open Codex during a render. Its GPU inference waits for the active job to release the lock.</p>
+        <dl>
+          <dt>Waiting GPU</dt><dd>The job is waiting for its turn or for the owner’s session.</dd>
+          <dt>Queued</dt><dd>The Infoel scheduler accepted the job.</dd>
+          <dt>Running</dt><dd>A worker is processing the job. The GPU banner shows the live lock holder.</dd>
+          <dt>Ready</dt><dd>The job finished. Check the pipeline or the project for its output.</dd>
+          <dt>Failed</dt><dd>Read the error beside the job before submitting it again.</dd>
+        </dl>
+        <p>Use <strong>Cancel</strong> when the queue offers it for a waiting job. Veo jobs run on Google’s service and can appear in the queue alongside local jobs.</p>
+      </section>
+
+      <section id="access">
+        <h2>Roles and access</h2>
+        <dl>
+          <dt>Admin</dt><dd>Manage organization invites, member roles, requests, and projects.</dd>
+          <dt>Associate</dt><dd>Create and edit requests and projects. Use the pipeline with a quota-enabled account.</dd>
+          <dt>Viewer</dt><dd>Read the requests and projects available to your account.</dd>
+        </dl>
+        <p>For a private project, add the allowed viewer email addresses in its settings. Pipeline generation requires quota access in addition to the correct organization role.</p>
+      </section>
+
+      <section id="troubleshooting">
+        <h2>Troubleshooting</h2>
+        <h3>Generation controls are unavailable</h3>
+        <p>Check your organization role and pipeline quota in the account menu. Use <strong>Switch Account</strong> if you signed in with a different account.</p>
+        <h3>A job is waiting for the owner’s session</h3>
+        <p>Open Vision AI with the account that submitted the job. Select the same organization and open <strong>Media Pipeline</strong> to restore the session for that job.</p>
+        <h3>A model reports unavailable</h3>
+        <p>Check the job error. Choose a model that the worker supports or skip the step if your clip does not need it.</p>
+      </section>
+
+      <section id="development">
+        <h2>Local development</h2>
+        <p>Vision AI uses React and Vite for the browser and Express for the API. The API routes start at <code>/api/v1</code>. The server keeps project and queue records in the JSON file configured by <code>DATA_FILE</code>.</p>
+        <p>Use Node.js 22 or later. Run these commands from the repository directory.</p>
+        <pre><code>npm ci
+npm run dev</code></pre>
+        <p>The Vite client listens on port <code>5173</code>. The API listens on port <code>3344</code>. See the repository’s <code>.env.example</code> for local settings.</p>
+        <pre><code>npm run typecheck
+npm test
+npm run build
+npm run test:e2e</code></pre>
+      </section>
+    </main>
+  </div>
+</body>
+</html>

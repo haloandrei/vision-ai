@@ -338,12 +338,17 @@ export const api = {
       sourceFileIds?: string[];
       artifacts?: Partial<PipelineRun["artifacts"]>;
       stepStates?: Partial<Record<PipelineStepId, PipelineStepStatus>>;
+      narration?: PipelineRun["narration"];
     }
   ): Promise<{ run: PipelineRun }> {
     return request(`/api/v1/pipeline/runs/${id}`, {
       method: "PATCH",
       body: JSON.stringify(data)
     });
+  },
+
+  async generateNarration(runId: string, data: { brief: string; language: "en" | "ro"; seconds: number }): Promise<{ script: NonNullable<PipelineRun["narration"]> }> {
+    return request(`/api/v1/pipeline/runs/${runId}/narration`, { method: "POST", body: JSON.stringify(data) });
   },
 
   async getGoogleFlowConfig(): Promise<GoogleFlowConfigStatus> {

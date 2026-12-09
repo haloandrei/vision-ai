@@ -607,6 +607,12 @@ describe("OAIFLow Drive Media Library & 5-Step InfoelAI Pipeline", () => {
       if (target.endsWith("/v1/file-folders")) {
         return new Response(JSON.stringify({ folders: [{ id: "halo-folder", name: "Vision AI Studio", parentId: null, createdAt: "", updatedAt: "" }] }), { status: 200 });
       }
+      if (target.endsWith("/v1/infoel-ai/responses")) {
+        const body = JSON.parse(String(init?.body ?? "{}"));
+        expect(body).toMatchObject({ model: "tenet-qwen4-35b-a3b-v3", input: "Introduce the clip" });
+        expect(body.instructions).toContain("Romanian");
+        return Response.json({ output: [{ type: "message", content: [{ type: "output_text", text: "Bună ziua." }] }] });
+      }
       if (target.endsWith("/v1/infoel-ai/pipeline")) {
         const body = JSON.parse(String(init?.body ?? "{}"));
         if (body.model === "dwpose") {
@@ -640,6 +646,20 @@ describe("OAIFLow Drive Media Library & 5-Step InfoelAI Pipeline", () => {
         });
       });
       const qApp = await createApp(store);
+
+      const draftScript = await request(qApp)
+        .post("/api/v1/pipeline/runs/pipe-gpuq/narration")
+        .set("Cookie", "oaiflow_access_token=halo_tok")
+        .send({ brief: "Introduce the clip", language: "ro", seconds: 5 })
+        .expect(200);
+      expect(draftScript.body.script).toEqual({ text: "Bună ziua.", language: "ro" });
+      const savedScript = await request(qApp)
+        .patch("/api/v1/pipeline/runs/pipe-gpuq")
+        .set("Cookie", "oaiflow_access_token=halo_tok")
+        .send({ narration: draftScript.body.script })
+        .expect(200);
+      expect(savedScript.body.run.steps.narration).toBe("ready");
+      expect(savedScript.body.run.narration).toEqual(draftScript.body.script);
 
       // Enqueue two Vision AI jobs while Codex occupies the RTX 5080
       const j1 = await request(qApp)
@@ -688,6 +708,37 @@ describe("OAIFLow Drive Media Library & 5-Step InfoelAI Pipeline", () => {
         .expect(200);
       expect(afterSnap.body.items.some((i: any) => i.id === j1.body.job.id && i.status === "queued")).toBe(true);
       expect(afterSnap.body.items.some((i: any) => i.id === j2.body.job.id)).toBe(false);
+      expect(afterSnap.body.gpu).toMatchObject({ online: true, busy: false, activeModel: null });
+
+      const waiting = await request(qApp)
+        .post("/api/v1/pipeline/runs/pipe-gpuq/execute")
+        .set("Cookie", "oaiflow_access_token=halo_tok")
+        .send({ step: "extract", model: "sam3", sourceFileId: "clip-1" })
+        .expect(202);
+      expect(waiting.body.job.status).toBe("waiting_gpu");
+      await store.update((draft) => {
+        const job = draft.pipelineRuns.find((run) => run.id === "pipe-gpuq")!.jobs.find((job) => job.id === j1.body.job.id)!;
+        job.status = "ready";
+        job.finishedAt = "2026-12-09T06:00:00.000Z";
+      });
+
+      const restartedStore = new JsonStore(store.filePath);
+      await restartedStore.init();
+      const restartedApp = await createApp(restartedStore);
+      await restartedApp.locals.gpuQueue.tick();
+      expect(restartedStore.snapshot().gpuQueue.find((entry) => entry.id === j1.body.job.id)).toMatchObject({
+        status: "ready",
+        finishedAt: "2026-12-09T06:00:00.000Z",
+      });
+      expect(submittedToScheduler).toBe(1);
+
+      await request(restartedApp)
+        .get("/api/v1/pipeline/queue")
+        .set("Cookie", "oaiflow_access_token=halo_tok")
+        .expect(200);
+      await restartedApp.locals.gpuQueue.tick();
+      expect(submittedToScheduler).toBe(2);
+      expect(restartedStore.snapshot().gpuQueue.find((entry) => entry.id === waiting.body.job.id)?.status).toBe("queued");
 
       // An uninstalled model (model_unavailable) must fail immediately with a clear reason, not stall in waiting_gpu
       // First clear j1 from dispatched state so the queue tries dispatching dwpose right away

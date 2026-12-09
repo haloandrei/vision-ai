@@ -1460,7 +1460,7 @@ a {
 
 @media (max-width: 1120px) {
   .pipeline-workspace-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
@@ -1516,7 +1516,7 @@ a {
 
 .drive-media-masonry {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 190px), 1fr));
   gap: 14px;
   align-items: start;
 }
@@ -1841,7 +1841,7 @@ a {
 .sota-choice-grid,
 .form-row-2 {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
   gap: 12px;
 }
 
@@ -1868,7 +1868,7 @@ a {
 
 .extractor-cards-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
   gap: 12px;
 }
 
@@ -3002,6 +3002,33 @@ a {
     align-items: stretch;
   }
 
+  .pipeline-workspace-grid > *,
+  .pipeline-step-body,
+  .step-panel,
+  .pipeline-topbar > *,
+  .pipeline-topbar .drive-folder-control > *,
+  .library-toolbar > *,
+  .form-row-2 > *,
+  .form-group,
+  .queue-job-main,
+  .google-flow-key-form > * {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .pipeline-studio :is(select, input, textarea, video, audio) {
+    max-width: 100%;
+  }
+
+  .pipeline-studio :is(.scheduler-pill, .selection-summary-bar, .queue-job-row, .unified-queue-header, .new-folder-inline, .google-flow-key-form) {
+    flex-wrap: wrap;
+  }
+
+  .pipeline-studio :is(.btn-primary, .btn-secondary, .pipeline-queue-log, .step-panel) {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
   .pipeline-stepper-nav {
     display: flex;
     overflow-x: auto;
@@ -3017,7 +3044,7 @@ a {
 
   .video-provider-toggle,
   .form-row-2 {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .step-actions-row {

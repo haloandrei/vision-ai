@@ -26,6 +26,7 @@ import {
   ensureDriveFolder,
   extractOaiflowToken,
   fetchInfoelSchedulerUsage,
+  generateNarration,
   inferOrientation,
   isDevBypass,
   listDriveFilesInFolder,
@@ -41,7 +42,7 @@ import type { JsonStore } from "./store.ts";
 
 const DEFAULT_FOLDER_NAME = "Vision AI Studio";
 
-const stepEnum = z.enum(["extract", "asset_prep", "video_gen", "lipsync", "postprocess"]);
+const stepEnum = z.enum(["extract", "asset_prep", "video_gen", "narration", "lipsync", "postprocess"]);
 
 const createFolderSchema = z.object({
   name: z.string().trim().min(1).max(120),
@@ -76,6 +77,7 @@ const patchRunSchema = z.object({
       audioFileId: z.string().optional(),
     })
     .optional(),
+  narration: z.object({ text: z.string().trim().min(1).max(2000), language: z.enum(["en", "ro"]) }).optional(),
   stepStates: z.partialRecord(stepEnum, z.enum(["pending", "skipped", "waiting_gpu", "queued", "running", "ready", "failed"])).optional(),
 });
 
@@ -84,7 +86,7 @@ const googleFlowKeySchema = z.object({
 });
 
 const executeStepSchema = z.object({
-  step: stepEnum,
+  step: stepEnum.exclude(["narration"]),
   model: z.string().trim().min(1).max(80),
   provider: z.enum(["infoelai", "google_flow"]).optional(),
   googleApiKey: z.string().trim().max(300).optional(),
@@ -214,8 +216,9 @@ export function registerPipelineRoutes(
 
   api.get(
     "/pipeline/queue",
-    asyncRoute(async (_req, res) => {
+    asyncRoute(async (req, res) => {
       const user = res.locals.principal as RequestPrincipal;
+      gpuQueue.resumeOwnerJobs(user.id, user.currentOrgId, extractOaiflowToken(req));
       await gpuQueue.refreshRemoteGpu();
       res.json(gpuQueue.getSnapshot(user.currentOrgId));
     }),
@@ -223,8 +226,9 @@ export function registerPipelineRoutes(
 
   api.get(
     "/pipeline/queue/stream",
-    asyncRoute(async (_req, res) => {
+    asyncRoute(async (req, res) => {
       const user = res.locals.principal as RequestPrincipal;
+      gpuQueue.resumeOwnerJobs(user.id, user.currentOrgId, extractOaiflowToken(req));
       await gpuQueue.refreshRemoteGpu();
       gpuQueue.subscribe(user.currentOrgId, res);
     }),
@@ -486,6 +490,7 @@ export function registerPipelineRoutes(
           extract: "pending",
           asset_prep: "pending",
           video_gen: "pending",
+          narration: "pending",
           lipsync: "pending",
           postprocess: "pending",
         },
@@ -517,12 +522,36 @@ export function registerPipelineRoutes(
         if (input.folderId !== undefined) run.folderId = input.folderId;
         if (input.sourceFileIds) run.sourceFileIds = input.sourceFileIds;
         if (input.artifacts) run.artifacts = { ...run.artifacts, ...input.artifacts };
+        if (input.narration) {
+          run.narration = input.narration;
+          run.steps.narration = "ready";
+        }
         if (input.stepStates) run.steps = { ...run.steps, ...input.stepStates };
         run.updatedAt = new Date().toISOString();
         updated = structuredClone(run);
       });
       if (!updated) return res.status(404).json({ error: { code: "PIPELINE_NOT_FOUND", message: "Pipeline run not found." } });
       return res.json({ run: updated });
+    }),
+  );
+
+  api.post(
+    "/pipeline/runs/:id/narration",
+    requireRoles("admin", "associate"),
+    asyncRoute(async (req, res) => {
+      const user = res.locals.principal as RequestPrincipal;
+      const run = visibleRun(String(req.params.id), user);
+      if (!run) throw new PipelineServiceError(404, "PIPELINE_NOT_FOUND", "Pipeline run not found.");
+      if (!user.quotaAllowed) throw new PipelineServiceError(403, "QUOTA_REQUIRED", "Pipeline quota is required.");
+      const token = extractOaiflowToken(req);
+      if (!token) throw new PipelineServiceError(401, "OAIFLOW_TOKEN_REQUIRED", "Sign in via OAIFLow to generate narration.");
+      const { brief, language, seconds } = z.object({
+        brief: z.string().trim().min(1).max(2000),
+        language: z.enum(["en", "ro"]),
+        seconds: z.number().int().min(2).max(30)
+      }).parse(req.body);
+      const text = await generateNarration(token, brief, language, seconds);
+      res.json({ script: { text, language } });
     }),
   );
 
@@ -690,8 +719,17 @@ export function registerPipelineRoutes(
             ? existing.folderId
             : undefined;
 
+      let prompt = input.prompt;
+      if (input.model === "minimax-h3" && existing.narration) {
+        const language = existing.narration.language === "ro" ? "Romanian" : "English";
+        const dialogue = `Speak this dialogue in ${language}: ${existing.narration.text}`;
+        prompt = [prompt, dialogue].filter(Boolean).join("\n");
+        if (prompt.length > 4000) {
+          throw new PipelineServiceError(400, "MINIMAX_PROMPT_TOO_LONG", "Shorten the video prompt or narration script before rendering.");
+        }
+      }
       const schedulerPayload = {
-        prompt: input.prompt,
+        prompt,
         negativePrompt: input.negativePrompt,
         aspectRatio,
         durationSeconds: input.durationSeconds,
@@ -710,8 +748,8 @@ export function registerPipelineRoutes(
         targetLabel: input.targetLabel,
         fps: input.fps,
         upscaleFactor: input.upscaleFactor,
-        ttsText: input.ttsText,
-        ttsLanguage: input.ttsLanguage,
+        ttsText: input.ttsText ?? (input.step === "lipsync" ? existing.narration?.text : undefined),
+        ttsLanguage: input.ttsLanguage ?? (input.step === "lipsync" ? existing.narration?.language : undefined),
       };
 
       const projectTitle =
@@ -839,8 +877,9 @@ export function registerPipelineRoutes(
       if (!token) {
         return res.status(401).json({ error: { code: "OAIFLOW_TOKEN_REQUIRED", message: "Sign in via OAIFLow to check job status." } });
       }
+      const user = res.locals.principal as RequestPrincipal;
+      gpuQueue.resumeOwnerJobs(user.id, user.currentOrgId, token);
       if (existingJob.status === "waiting_gpu") {
-        gpuQueue.setToken(existingJob.id, token);
         await gpuQueue.tick();
         const refreshedRun = visibleRun(runId, res.locals.principal) ?? runSnapshot;
         const refreshedJob = refreshedRun.jobs.find((j) => j.id === jobId) ?? existingJob;

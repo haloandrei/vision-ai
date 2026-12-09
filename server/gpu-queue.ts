@@ -86,6 +86,10 @@ function isTransientBusyError(error: unknown): boolean {
   return false;
 }
 
+function isDispatched(entry: StoredGpuQueueEntry): boolean {
+  return entry.status === "queued" || entry.status === "running";
+}
+
 export class UnifiedGpuQueueManager {
   private readonly tokens = new Map<string, string>();
   private readonly subscribers = new Map<string, SseSubscriber>();
@@ -123,8 +127,14 @@ export class UnifiedGpuQueueManager {
     this.subscribers.clear();
   }
 
-  setToken(jobId: string, token: string) {
-    if (token) this.tokens.set(jobId, token);
+  resumeOwnerJobs(ownerId: string, orgId: string, token: string | null) {
+    if (!token) return;
+    for (const entry of this.store.snapshot().gpuQueue) {
+      if (entry.ownerUserId === ownerId && entry.organizationId === orgId &&
+          (entry.status === "waiting_gpu" || isDispatched(entry))) {
+        this.tokens.set(entry.id, token);
+      }
+    }
   }
 
   async refreshRemoteGpu(): Promise<RemoteGpuState> {
@@ -137,14 +147,7 @@ export class UnifiedGpuQueueManager {
         headers: { Accept: "application/json" },
         signal: AbortSignal.timeout(2_500),
       });
-      if (!res.ok) {
-        this.remoteGpu = {
-          ...this.remoteGpu,
-          online: false,
-          updatedAt: new Date().toISOString(),
-        };
-        return this.remoteGpu;
-      }
+      if (!res.ok) throw new Error(`GPU queue snapshot failed (${res.status})`);
       const data = (await res.json()) as any;
       this.remoteGpu = {
         online: true,
@@ -155,8 +158,10 @@ export class UnifiedGpuQueueManager {
       };
     } catch {
       this.remoteGpu = {
-        ...this.remoteGpu,
         online: false,
+        gpuBusy: false,
+        active: null,
+        waiting: [],
         updatedAt: new Date().toISOString(),
       };
     }
@@ -174,7 +179,7 @@ export class UnifiedGpuQueueManager {
     projectTitle: string;
     ownerUserId: string;
     ownerEmail: string;
-    step: PipelineStepId;
+    step: StoredGpuQueueEntry["step"];
     model: string;
     assetRole?: "avatar" | "background";
     folderId?: string;
@@ -289,6 +294,7 @@ export class UnifiedGpuQueueManager {
     if (this.ticking) return;
     this.ticking = true;
     try {
+      await this.reconcileFinishedJobs();
       await this.refreshRemoteGpu();
       await this.pollDispatchedJobs();
       await this.dispatchNextWaitingJob();
@@ -298,10 +304,33 @@ export class UnifiedGpuQueueManager {
     }
   }
 
+  private async reconcileFinishedJobs(): Promise<void> {
+    const snapshot = this.store.snapshot();
+    const finishedJobs = new Map<string, PipelineJobRecord>();
+    for (const entry of snapshot.gpuQueue.filter(isDispatched)) {
+      const job = snapshot.pipelineRuns.find((run) => run.id === entry.runId)
+        ?.jobs.find((job) => job.id === entry.id && job.remoteJobId === entry.remoteJobId);
+      if (job?.status === "ready" || job?.status === "failed") {
+        finishedJobs.set(entry.id, job);
+      }
+    }
+    if (finishedJobs.size === 0) return;
+
+    await this.store.update((draft) => {
+      for (const entry of draft.gpuQueue) {
+        const job = finishedJobs.get(entry.id);
+        if (!job) continue;
+        entry.status = job.status;
+        entry.finishedAt = job.finishedAt ?? entry.finishedAt;
+        entry.error = job.error;
+        entry.waitingReason = undefined;
+        this.tokens.delete(entry.id);
+      }
+    });
+  }
+
   private async pollDispatchedJobs(): Promise<void> {
-    const dispatched = this.store
-      .snapshot()
-      .gpuQueue.filter((q) => q.status === "queued" || q.status === "running");
+    const dispatched = this.store.snapshot().gpuQueue.filter(isDispatched);
 
     for (const entry of dispatched) {
       const token = this.tokens.get(entry.id);
@@ -368,7 +397,7 @@ export class UnifiedGpuQueueManager {
 
   private async dispatchNextWaitingJob(): Promise<void> {
     const snap = this.store.snapshot();
-    const hasDispatched = snap.gpuQueue.some((q) => q.status === "queued" || q.status === "running");
+    const hasDispatched = snap.gpuQueue.some(isDispatched);
     const waiting = snap.gpuQueue.filter((q) => q.status === "waiting_gpu");
     if (waiting.length === 0) return;
 
@@ -396,12 +425,15 @@ export class UnifiedGpuQueueManager {
     const next = waiting[0];
     const token = this.tokens.get(next.id);
     if (!token) {
-      await this.store.update((draft) => {
-        const q = draft.gpuQueue.find((item) => item.id === next.id);
-        if (q) {
-          q.waitingReason = "Waiting for user session refresh (open Vision AI to resume dispatch)";
-        }
-      });
+      const reason = "Waiting for the job owner to sign in to Vision AI";
+      if (next.waitingReason !== reason) {
+        await this.store.update((draft) => {
+          const entry = draft.gpuQueue.find((item) => item.id === next.id);
+          const job = draft.pipelineRuns.find((run) => run.id === next.runId)?.jobs.find((item) => item.id === next.id);
+          if (entry) entry.waitingReason = reason;
+          if (job) job.waitingReason = reason;
+        });
+      }
       return;
     }
 
@@ -508,11 +540,13 @@ export class UnifiedGpuQueueManager {
 
     // 1. Active GPU occupant from infoelai (Codex or media worker)
     const remoteActive = this.remoteGpu.active;
-    const activeVisionEntry = orgQueue.find((q) => q.status === "running" || q.status === "queued");
+    const activeVisionEntry = remoteActive?.source === "media"
+      ? orgQueue.find((entry) => isDispatched(entry) && entry.remoteJobId === remoteActive.id)
+      : undefined;
 
     if (remoteActive) {
       const isCodex = remoteActive.source === "codex";
-      if (!isCodex && activeVisionEntry) {
+      if (activeVisionEntry) {
         items.push({
           id: activeVisionEntry.id,
           source: "vision-ai",
@@ -542,23 +576,6 @@ export class UnifiedGpuQueueManager {
           cancellable: false,
         });
       }
-    } else if (activeVisionEntry) {
-      items.push({
-        id: activeVisionEntry.id,
-        source: "vision-ai",
-        status: activeVisionEntry.status === "running" ? "running" : "queued",
-        position: activeVisionEntry.status === "running" ? 0 : nextPos++,
-        model: activeVisionEntry.model,
-        label: `${activeVisionEntry.projectTitle} · ${activeVisionEntry.step.replace("_", " ")}`,
-        step: activeVisionEntry.step,
-        runId: activeVisionEntry.runId,
-        projectId: activeVisionEntry.projectId,
-        projectTitle: activeVisionEntry.projectTitle,
-        ownerEmail: activeVisionEntry.ownerEmail,
-        enqueuedAt: activeVisionEntry.enqueuedAt,
-        startedAt: activeVisionEntry.startedAt ?? null,
-        cancellable: false,
-      });
     }
 
     // 2. Waiting Codex / remote media jobs on infoelai
@@ -583,7 +600,7 @@ export class UnifiedGpuQueueManager {
     let visionAiWaitingCount = 0;
     for (const q of orgQueue) {
       if (items.some((existing) => existing.id === q.id)) continue;
-      if (q.status === "waiting_gpu" || q.status === "queued" || q.status === "running") {
+      if (q.status === "waiting_gpu" || isDispatched(q)) {
         if (q.status === "waiting_gpu") visionAiWaitingCount++;
         items.push({
           id: q.id,
@@ -604,6 +621,8 @@ export class UnifiedGpuQueueManager {
         });
       }
     }
+
+    const totalPending = items.length;
 
     // 4. Running Google Flow (Veo) jobs (cloud parallel)
     for (const run of snap.pipelineRuns) {
@@ -662,32 +681,28 @@ export class UnifiedGpuQueueManager {
           : remoteActive.source === "system"
             ? "system"
             : "media"
-      : activeVisionEntry
-        ? "vision-ai"
-        : null;
+      : null;
 
-    const activeModel = remoteActive?.model ?? activeVisionEntry?.model ?? null;
+    const activeModel = remoteActive?.model ?? null;
     const activeLabel = remoteActive
       ? remoteActive.source === "codex"
         ? remoteActive.label || `Codex · ${remoteActive.model}`
         : activeVisionEntry
           ? `${activeVisionEntry.projectTitle} · ${activeVisionEntry.model}`
           : remoteActive.label || remoteActive.model
-      : activeVisionEntry
-        ? `${activeVisionEntry.projectTitle} · ${activeVisionEntry.model}`
-        : null;
+      : null;
 
     return {
       gpu: {
-        online: this.remoteGpu.online || Boolean(activeVisionEntry),
-        busy: this.remoteGpu.gpuBusy || Boolean(activeVisionEntry),
+        online: this.remoteGpu.online,
+        busy: this.remoteGpu.gpuBusy,
         activeSource,
         activeModel,
         activeLabel,
-        activeStartedAt: remoteActive?.startedAt ?? activeVisionEntry?.startedAt ?? null,
+        activeStartedAt: remoteActive?.startedAt ?? null,
         codexWaitingCount,
         visionAiWaitingCount,
-        totalPending: codexWaitingCount + visionAiWaitingCount + (activeSource ? 1 : 0),
+        totalPending,
       },
       items,
       updatedAt: new Date().toISOString(),

@@ -51,13 +51,15 @@ const PIPELINE_STEP_PILLS: { id: PipelineStepId; short: string; label: string }[
   { id: "extract", short: "01 Extract", label: "Step 1 · Extraction" },
   { id: "asset_prep", short: "02 Assets", label: "Step 2 · Asset Prep" },
   { id: "video_gen", short: "03 Replace", label: "Step 3 · Video Replacement" },
-  { id: "lipsync", short: "04 Lip Sync", label: "Step 4 · Audio & Lip Sync" },
-  { id: "postprocess", short: "05 Master", label: "Step 5 · Post Processing" },
+  { id: "narration", short: "04 Script", label: "Step 4 · Narration Script" },
+  { id: "lipsync", short: "05 Lip Sync", label: "Step 5 · Audio & Lip Sync" },
+  { id: "postprocess", short: "06 Master", label: "Step 6 · Post Processing" },
 ];
 
 function phaseToPipelineStep(phase: string): PipelineStepId {
   const lower = phase.toLowerCase();
-  if (lower.includes("plan") || lower.includes("script")) return "extract";
+  if (lower.includes("script")) return "narration";
+  if (lower.includes("plan")) return "extract";
   if (lower.includes("design") || lower.includes("asset") || lower.includes("prep")) return "asset_prep";
   if (lower.includes("film") || lower.includes("prod") || lower.includes("video")) return "video_gen";
   if (lower.includes("edit") || lower.includes("audio") || lower.includes("lip")) return "lipsync";

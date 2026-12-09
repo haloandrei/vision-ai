@@ -36,7 +36,7 @@ test("renders Vision AI 3-pane dashboard, manages content requests, and checks r
   await expect(createdCard).toBeVisible();
 });
 
-test("Media Pipeline studio displays landscape/portrait hover-preview library and 5 optional steps", async ({ page }) => {
+test("Media Pipeline studio displays landscape/portrait hover-preview library and optional steps", async ({ page }) => {
   await page.goto("/?tab=pipeline");
   await expect(page.getByRole("heading", { name: "OAIFLow Drive Media Library" })).toBeVisible();
 
@@ -147,4 +147,26 @@ test("clicking project step pills jumps straight to that project's pipeline step
   await expect(page.getByRole("heading", { name: /Step 3 · Video Replacement/ })).toBeVisible();
   const activeProjectPill = page.locator(".project-pipeline-pill.active");
   await expect(activeProjectPill).toContainText("Mobile Pill Pipeline Test");
+});
+
+test("pipeline stages fit a narrow phone and keep the saved narration", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 780 });
+  await page.goto("/?tab=pipeline");
+  for (const stage of ["Extraction", "Asset Prep", "Video Generator", "Narration Script", "Audio & Lip Sync", "Post Processing"]) {
+    await page.locator(".pipeline-stepper-nav").getByRole("button", { name: new RegExp(stage) }).click();
+    if (stage === "Video Generator") {
+      await page.getByRole("button", { name: /Google Flow \/ Veo API/ }).click();
+    }
+    for (const selector of [".pipeline-container", ".pipeline-workspace-grid", ".pipeline-wizard-pane"]) {
+      const overflow = await page.locator(selector).evaluate(element => element.scrollWidth - element.clientWidth);
+      expect(overflow, `${stage} ${selector}`).toBeLessThanOrEqual(1);
+    }
+  }
+  await page.locator(".pipeline-stepper-nav").getByRole("button", { name: /Narration Script/ }).click();
+  await page.getByLabel("Dialogue script").fill("Here is a short test script.");
+  await page.getByRole("button", { name: "Save script and continue" }).click();
+  await expect(page.getByRole("heading", { name: /Audio & Lip Sync/ })).toBeVisible();
+  await page.reload();
+  await page.locator(".pipeline-stepper-nav").getByRole("button", { name: /Narration Script/ }).click();
+  await expect(page.getByLabel("Dialogue script")).toHaveValue("Here is a short test script.");
 });

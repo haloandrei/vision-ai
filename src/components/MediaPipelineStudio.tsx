@@ -39,8 +39,9 @@ const STEP_ORDER: { id: PipelineStepId; number: string; title: string; subtitle:
   { id: "extract", number: "01", title: "Extraction", subtitle: "Pose, Depth & Segmentation", optional: true },
   { id: "asset_prep", number: "02", title: "Asset Prep", subtitle: "Target Avatar & Background (FLUX)", optional: true },
   { id: "video_gen", number: "03", title: "Video Generator", subtitle: "Character replacement and generation", optional: true },
-  { id: "lipsync", number: "04", title: "Audio & Lip Sync", subtitle: "InfiniteTalk, Wan S2V & MultiTalk", optional: true },
-  { id: "postprocess", number: "05", title: "Post Processing", subtitle: "Motion Smooth, Upscale & FFmpeg Mux", optional: true },
+  { id: "narration", number: "04", title: "Narration Script", subtitle: "Draft dialogue with Tenet Qwen4", optional: true },
+  { id: "lipsync", number: "05", title: "Audio & Lip Sync", subtitle: "InfiniteTalk, Wan S2V & MultiTalk", optional: true },
+  { id: "postprocess", number: "06", title: "Post Processing", subtitle: "Motion Smooth, Upscale & FFmpeg Mux", optional: true },
 ];
 
 interface MediaPipelineStudioProps {
@@ -106,7 +107,9 @@ export function MediaPipelineStudio({
     }
   }, [initialStep, initialStepNonce, initialProjectId]);
 
+  const activeRunId = useRef<string | undefined>(undefined);
   const applyActiveRun = (next: PipelineRun | null) => {
+    activeRunId.current = next?.id;
     setActiveRun(next);
     if (next) {
       onRunChange?.(next);
@@ -155,6 +158,11 @@ export function MediaPipelineStudio({
   );
   const [ttsText, setTtsText] = useState("");
   const [ttsLanguage, setTtsLanguage] = useState<"en" | "ro">("en");
+  const [narrationBrief, setNarrationBrief] = useState("");
+  useEffect(() => {
+    setTtsText(activeRun?.narration?.text ?? "");
+    setTtsLanguage(activeRun?.narration?.language ?? "en");
+  }, [activeRun?.id, activeRun?.narration?.text, activeRun?.narration?.language]);
 
   // Step 5 Post Processing inputs
   const [vfiModel, setVfiModel] = useState<"gimm-vfi" | "rife">("gimm-vfi");
@@ -429,6 +437,36 @@ export function MediaPipelineStudio({
       onToast(msg);
     } finally {
       setSavingGoogleKey(false);
+    }
+  };
+
+  const handleNarration = async (generate: boolean) => {
+    if (!canEdit) return;
+    setSubmittingStep(true);
+    setStepError(null);
+    try {
+      const run = await ensureRun();
+      if (generate) {
+        const { script } = await api.generateNarration(run.id, {
+          brief: narrationBrief.trim() || videoPrompt.trim(),
+          language: ttsLanguage,
+          seconds: durationSeconds,
+        });
+        if (activeRunId.current === run.id) setTtsText(script.text);
+      } else {
+        const { run: updated } = await api.updatePipelineRun(run.id, {
+          narration: { text: ttsText.trim(), language: ttsLanguage },
+        });
+        setRuns((prev) => prev.map((item) => item.id === updated.id ? updated : item));
+        if (activeRunId.current === run.id) {
+          applyActiveRun(updated);
+          setActiveStep("lipsync");
+        }
+      }
+    } catch (error) {
+      setStepError(error instanceof Error ? error.message : "Could not update the narration script.");
+    } finally {
+      setSubmittingStep(false);
     }
   };
 
@@ -724,7 +762,7 @@ export function MediaPipelineStudio({
                 ? gpuQueue.gpu.activeSource === "codex"
                   ? "busy-codex"
                   : "busy-media"
-                : scheduler?.connected || gpuQueue?.gpu.online
+                : gpuQueue?.gpu.online
                   ? "online"
                   : "offline"
             }`}
@@ -733,7 +771,7 @@ export function MediaPipelineStudio({
             <span>
               {gpuQueue?.gpu.busy
                 ? `GPU Busy · ${gpuQueue.gpu.activeSource === "codex" ? "Codex" : "Vision AI"} (${gpuQueue.gpu.activeModel || "active"})`
-                : scheduler?.connected || gpuQueue?.gpu.online
+                : gpuQueue?.gpu.online
                   ? "InfoelAI GPU Ready"
                   : "InfoelAI Scheduler"}
             </span>
@@ -907,7 +945,7 @@ export function MediaPipelineStudio({
             </div>
           </div>
 
-          {/* 5-Step Optional Navigation */}
+          {/* Pipeline step navigation */}
           <div className="pipeline-stepper-nav">
             {STEP_ORDER.map((step) => {
               const status = activeRun?.steps[step.id] ?? "pending";
@@ -1409,7 +1447,7 @@ export function MediaPipelineStudio({
                     <ArrowLeft size={14} /> Back
                   </button>
                   <button type="button" className="btn-secondary" onClick={() => void handleSkipStep("video_gen")}>
-                    <SkipForward size={14} /> Skip to Lip Sync →
+                    <SkipForward size={14} /> Skip to Narration →
                   </button>
                   <button
                     type="button"
@@ -1434,12 +1472,58 @@ export function MediaPipelineStudio({
               </div>
             )}
 
+            {activeStep === "narration" && (
+              <div className="step-panel">
+                <div className="step-title-block">
+                  <Mic size={18} />
+                  <div>
+                    <h3>Step 4 · Narration Script</h3>
+                    <p>Draft spoken dialogue with Tenet Qwen4 and edit it before saving. The saved script feeds Lip Sync and a MiniMax H3 render.</p>
+                  </div>
+                </div>
+                <div className="form-group">
+                  <label className="form-label" htmlFor="narration-brief">Narration brief</label>
+                  <textarea id="narration-brief" className="form-textarea" rows={3} maxLength={2000}
+                    placeholder="Describe the speaker, message, and tone. Leave blank to use the video prompt."
+                    value={narrationBrief} onChange={(event) => setNarrationBrief(event.target.value)} />
+                </div>
+                <div className="form-row-2">
+                  <div className="form-group">
+                    <label className="form-label" htmlFor="narration-language">Speech language</label>
+                    <select id="narration-language" className="form-select" value={ttsLanguage}
+                      onChange={(event) => setTtsLanguage(event.target.value === "ro" ? "ro" : "en")}>
+                      <option value="en">English</option>
+                      <option value="ro">Romanian</option>
+                    </select>
+                  </div>
+                  <div className="form-group">
+                    <label className="form-label">Target duration</label>
+                    <span>{durationSeconds} seconds from Video Generator</span>
+                  </div>
+                </div>
+                <div className="form-group">
+                  <label className="form-label" htmlFor="narration-script">Dialogue script</label>
+                  <textarea id="narration-script" className="form-textarea" rows={5} maxLength={2000}
+                    disabled={submittingStep} value={ttsText} onChange={(event) => setTtsText(event.target.value)} />
+                </div>
+                <div className="step-actions-row">
+                  <button type="button" className="btn-secondary" disabled={submittingStep}
+                    onClick={() => void handleSkipStep("narration")}>Skip to Lip Sync</button>
+                  <button type="button" className="btn-secondary"
+                    disabled={!canEdit || submittingStep || !quotaAllowed || !(narrationBrief.trim() || videoPrompt.trim())}
+                    onClick={() => void handleNarration(true)}>Draft with Qwen4</button>
+                  <button type="button" className="btn-primary" disabled={!canEdit || submittingStep || !ttsText.trim()}
+                    onClick={() => void handleNarration(false)}>Save script and continue</button>
+                </div>
+              </div>
+            )}
+
             {activeStep === "lipsync" && (
               <div className="step-panel">
                 <div className="step-title-block">
                   <Mic size={18} />
                   <div>
-                    <h3>Step 4 · Audio & Lip Sync (Optional)</h3>
+                    <h3>Step 5 · Audio & Lip Sync (Optional)</h3>
                     <p>Synchronize dialogue using SOTA InfiniteTalk, Wan 2.2 S2V, MultiTalk, or LatentSync 1.6.</p>
                   </div>
                 </div>
@@ -1484,7 +1568,7 @@ export function MediaPipelineStudio({
                 </div>
 
                 <div className="step-actions-row">
-                  <button type="button" className="btn-secondary" onClick={() => setActiveStep("video_gen")}>
+                  <button type="button" className="btn-secondary" onClick={() => setActiveStep("narration")}>
                     <ArrowLeft size={14} /> Back
                   </button>
                   <button type="button" className="btn-secondary" onClick={() => void handleSkipStep("lipsync")}>
@@ -1507,7 +1591,7 @@ export function MediaPipelineStudio({
                 <div className="step-title-block">
                   <Wand2 size={18} />
                   <div>
-                    <h3>Step 5 · Post Processing: Motion, Upscale & FFmpeg Mux</h3>
+                    <h3>Step 6 · Post Processing: Motion, Upscale & FFmpeg Mux</h3>
                     <p>Interpolate motion (GIMM-VFI / RIFE), restore & upscale resolution (SeedVR2 / Real-ESRGAN), and mux audio via FFmpeg.</p>
                   </div>
                 </div>
@@ -1593,9 +1677,11 @@ export function MediaPipelineStudio({
                   {gpuQueue && gpuQueue.gpu.totalPending > 0 ? ` (${gpuQueue.gpu.totalPending} active/waiting)` : ""}
                 </h4>
                 <small>
-                  {gpuQueue?.gpu.busy
-                    ? `RTX 5080 busy: ${gpuQueue.gpu.activeLabel || gpuQueue.gpu.activeModel} — new jobs wait automatically in FIFO order`
-                    : "RTX 5080 idle — Codex and Vision AI jobs share this FIFO queue in real time"}
+                  {gpuQueue?.gpu.online
+                    ? gpuQueue.gpu.busy
+                      ? `RTX 5080 busy · ${gpuQueue.gpu.activeLabel || gpuQueue.gpu.activeModel || "Inference in progress"}`
+                      : "RTX 5080 idle"
+                    : "GPU status unavailable"}
                 </small>
               </div>
               <span className={`sse-status-chip ${sseConnected ? "live" : "polling"}`}>
