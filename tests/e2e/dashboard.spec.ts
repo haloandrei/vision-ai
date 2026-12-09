@@ -150,7 +150,7 @@ test("clicking project step pills jumps straight to that project's pipeline step
 test("pipeline stages fit a narrow phone and keep the saved narration", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 780 });
   await page.goto("/?tab=pipeline");
-  for (const stage of ["Extraction", "Asset Prep", "Video Generator", "Narration Script", "Audio & Lip Sync", "Post Processing"]) {
+  for (const stage of ["Extraction", "Asset Prep", "Video Generator", "Narration Script", "Audio & Lip Sync", "Post Processing", "Public Sentiment"]) {
     await page.locator(".pipeline-stepper-nav").getByRole("button", { name: new RegExp(stage) }).click();
     if (stage === "Video Generator") {
       await page.getByRole("button", { name: /Google Flow \/ Veo API/ }).click();
@@ -160,6 +160,8 @@ test("pipeline stages fit a narrow phone and keep the saved narration", async ({
       expect(overflow, `${stage} ${selector}`).toBeLessThanOrEqual(1);
     }
   }
+  await expect(page.locator(".sentiment-personas > li")).toHaveCount(40);
+  await expect(page.getByRole("heading", { name: "Retired veteran and local history volunteer" })).toBeVisible();
   await page.locator(".pipeline-stepper-nav").getByRole("button", { name: /Narration Script/ }).click();
   await page.getByLabel("Dialogue script").fill("Here is a short test script.");
   await page.getByRole("button", { name: "Save script and continue" }).click();

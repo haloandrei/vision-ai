@@ -18,6 +18,8 @@ import type {
   PipelineRun,
   PipelineStepId,
   PipelineStepStatus,
+  PublicSentiment,
+  SentimentPersona,
   ProjectPhaseProgress,
   SessionUser,
   UnifiedGpuQueueSnapshot,
@@ -353,6 +355,14 @@ export const api = {
 
   async generateNarration(runId: string, data: { brief: string; language: "en" | "ro"; seconds: number }): Promise<{ script: NonNullable<PipelineRun["narration"]> }> {
     return request(`/api/v1/pipeline/runs/${runId}/narration`, { method: "POST", body: JSON.stringify(data) });
+  },
+
+  async getPublicSentiment(runId: string): Promise<{ personas: SentimentPersona[]; sentiment?: PublicSentiment }> {
+    return request(`/api/v1/pipeline/runs/${runId}/sentiment`);
+  },
+
+  async startPublicSentiment(runId: string, videoPrompt?: string): Promise<{ personas: SentimentPersona[]; sentiment: PublicSentiment }> {
+    return request(`/api/v1/pipeline/runs/${runId}/sentiment`, { method: "POST", body: JSON.stringify({ videoPrompt }) });
   },
 
   async getGoogleFlowConfig(): Promise<GoogleFlowConfigStatus> {

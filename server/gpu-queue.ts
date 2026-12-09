@@ -185,6 +185,7 @@ export class UnifiedGpuQueueManager {
     assetRole?: "avatar" | "background";
     folderId?: string;
     folderName: string;
+    prompts?: PipelineJobRecord["prompts"];
     payload: Record<string, unknown>;
     token: string;
     sourceFileId?: string;
@@ -224,6 +225,7 @@ export class UnifiedGpuQueueManager {
       id: jobId,
       step: params.step,
       model: params.model,
+      prompts: params.prompts,
       assetRole: params.assetRole,
       status: "waiting_gpu",
       waitingReason: initialReason,

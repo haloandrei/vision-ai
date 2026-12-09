@@ -173,7 +173,8 @@ export type PipelineStepId =
   | "video_gen"
   | "narration"
   | "lipsync"
-  | "postprocess";
+  | "postprocess"
+  | "sentiment";
 
 export type PipelineStepStatus =
   | "pending"
@@ -208,6 +209,31 @@ export interface PipelineJobOutput {
   label: string;
 }
 
+export interface SentimentPersona {
+  id: number;
+  name: string;
+  description: string;
+}
+
+export interface SentimentReview extends SentimentPersona {
+  opinion: string;
+}
+
+export interface SentimentPrompt {
+  label: string;
+  text: string;
+  language?: "en" | "ro";
+}
+
+export interface PublicSentiment {
+  status: "running" | "ready" | "failed";
+  prompts: SentimentPrompt[];
+  reviews: SentimentReview[];
+  startedAt: string;
+  finishedAt?: string;
+  error?: string;
+}
+
 export interface PipelineJobRecord {
   id: string;
   step: PipelineStepId;
@@ -215,6 +241,7 @@ export interface PipelineJobRecord {
   status: "waiting_gpu" | "queued" | "running" | "ready" | "failed";
   fileId?: string;
   outputs?: PipelineJobOutput[];
+  prompts?: SentimentPrompt[];
   assetRole?: "avatar" | "background";
   provider?: "external" | "google_flow";
   externalOperationName?: string;
@@ -288,7 +315,10 @@ export interface PipelineRun {
     audioFileId?: string;
   };
   narration?: { text: string; language: "en" | "ro" };
-  steps: Record<Exclude<PipelineStepId, "narration">, PipelineStepStatus> & Partial<Record<"narration", PipelineStepStatus>>;
+  narrationBrief?: string;
+  sentiment?: PublicSentiment;
+  steps: Record<Exclude<PipelineStepId, "narration" | "sentiment">, PipelineStepStatus> &
+    Partial<Record<"narration" | "sentiment", PipelineStepStatus>>;
   jobs: PipelineJobRecord[];
   createdAt: string;
   updatedAt: string;

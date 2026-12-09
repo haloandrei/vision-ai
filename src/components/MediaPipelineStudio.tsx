@@ -10,6 +10,7 @@ import {
   FolderOpen,
   FolderPlus,
   Mic,
+  MessagesSquare,
   Play,
   Plus,
   Scissors,
@@ -29,6 +30,8 @@ import type {
   PipelineModelSpec,
   PipelineRun,
   PipelineStepId,
+  PublicSentiment,
+  SentimentPersona,
   UnifiedGpuQueueSnapshot,
   VideoGenProvider,
 } from "../types.ts";
@@ -41,6 +44,7 @@ const STEP_ORDER: { id: PipelineStepId; number: string; title: string; subtitle:
   { id: "video_gen", number: "04", title: "Video Generator", subtitle: "Character replacement and generation", optional: true },
   { id: "lipsync", number: "05", title: "Audio & Lip Sync", subtitle: "InfiniteTalk, Wan S2V & MultiTalk", optional: true },
   { id: "postprocess", number: "06", title: "Post Processing", subtitle: "Motion Smooth, Upscale & FFmpeg Mux", optional: true },
+  { id: "sentiment", number: "07", title: "Public Sentiment", subtitle: "40 simulated persona reviews", optional: true },
 ];
 
 interface MediaPipelineStudioProps {
@@ -144,6 +148,7 @@ export function MediaPipelineStudio({
   const [videoPrompt, setVideoPrompt] = useState(
     "Confident studio presenter demonstrating the product with smooth natural camera movement"
   );
+  const videoPromptDraftRun = useRef<string | undefined>(undefined);
   const [negativePrompt, setNegativePrompt] = useState("blurry, flicker, distorted hands, watermark");
   const [durationSeconds, setDurationSeconds] = useState<number>(5);
 
@@ -158,6 +163,36 @@ export function MediaPipelineStudio({
     setTtsText(activeRun?.narration?.text ?? "");
     setTtsLanguage(activeRun?.narration?.language ?? "en");
   }, [activeRun?.id, activeRun?.narration?.text, activeRun?.narration?.language]);
+
+  const [sentimentData, setSentimentData] = useState<{ runId: string; personas: SentimentPersona[]; sentiment?: PublicSentiment }>();
+  const [sentimentVideoPrompt, setSentimentVideoPrompt] = useState("");
+  useEffect(() => { setSentimentVideoPrompt(""); }, [activeRun?.id]);
+
+  const currentSentiment = sentimentData?.runId === activeRun?.id ? sentimentData : undefined;
+  const sentiment = currentSentiment?.sentiment ?? activeRun?.sentiment;
+
+  useEffect(() => {
+    const runId = activeRun?.id;
+    if (activeStep !== "sentiment" || !runId) return;
+    let live = true;
+    let next: ReturnType<typeof setTimeout>;
+    let failures = 0;
+    const poll = async () => {
+      try {
+        const response = await api.getPublicSentiment(runId);
+        if (!live) return;
+        failures = 0;
+        setSentimentData({ runId, ...response });
+        if (response.sentiment?.status === "running") next = setTimeout(poll, 2500);
+      } catch (error) {
+        if (!live) return;
+        if (++failures <= 3) next = setTimeout(poll, 2500);
+        else setStepError(error instanceof Error ? error.message : "Could not load persona reviews.");
+      }
+    };
+    void poll();
+    return () => { live = false; clearTimeout(next); };
+  }, [activeStep, activeRun?.id, sentiment?.startedAt]);
 
   // Step 5 Post Processing inputs
   const [vfiModel, setVfiModel] = useState<"gimm-vfi" | "rife">("gimm-vfi");
@@ -412,6 +447,22 @@ export function MediaPipelineStudio({
       }
     } catch (error) {
       setStepError(error instanceof Error ? error.message : "Could not update the narration script.");
+    } finally {
+      setSubmittingStep(false);
+    }
+  };
+
+  const handlePublicSentiment = async () => {
+    if (!canEdit || !quotaAllowed) return;
+    setSubmittingStep(true);
+    setStepError(null);
+    try {
+      const run = await ensureRun();
+      const draftPrompt = videoPromptDraftRun.current === run.id ? videoPrompt.trim() : undefined;
+      const response = await api.startPublicSentiment(run.id, sentimentVideoPrompt.trim() || draftPrompt);
+      if (activeRunId.current === run.id) setSentimentData({ runId: run.id, ...response });
+    } catch (error) {
+      setStepError(error instanceof Error ? error.message : "Could not generate persona reviews.");
     } finally {
       setSubmittingStep(false);
     }
@@ -846,7 +897,7 @@ export function MediaPipelineStudio({
           {/* Pipeline step navigation */}
           <div className="pipeline-stepper-nav">
             {STEP_ORDER.map((step) => {
-              const status = activeRun?.steps[step.id] ?? "pending";
+              const status = (step.id === "sentiment" ? sentiment?.status : activeRun?.steps[step.id]) ?? "pending";
               const isCurrent = activeStep === step.id;
               return (
                 <button
@@ -1379,7 +1430,10 @@ export function MediaPipelineStudio({
                     className="form-textarea"
                     rows={3}
                     value={videoPrompt}
-                    onChange={(e) => setVideoPrompt(e.target.value)}
+                    onChange={(e) => {
+                      videoPromptDraftRun.current = activeRunId.current;
+                      setVideoPrompt(e.target.value);
+                    }}
                   />
                 </div>
 
@@ -1566,6 +1620,52 @@ export function MediaPipelineStudio({
                     <ArrowRight size={14} /> Master Final Video on InfoelAI
                   </button>
                 </div>
+              </div>
+            )}
+            {activeStep === "sentiment" && (
+              <div className="step-panel">
+                <div className="step-title-block">
+                  <MessagesSquare size={18} />
+                  <div>
+                    <h3>Step 7 · Public Sentiment</h3>
+                    <p>Tenet Qwen4 simulates 40 independent reactions to the video prompt, saved dialogue, and other prompts used in this run. It reviews the text inputs.</p>
+                  </div>
+                </div>
+                <div className="form-group">
+                  <label htmlFor="sentiment-video-prompt" className="form-label">Video prompt to include</label>
+                  <textarea id="sentiment-video-prompt" className="form-textarea" rows={3} maxLength={4000}
+                    placeholder="Optional. Add a video prompt that is missing from this run."
+                    value={sentimentVideoPrompt} onChange={(event) => setSentimentVideoPrompt(event.target.value)} />
+                </div>
+                <div className="step-actions-row">
+                  <button type="button" className="btn-primary" onClick={() => void handlePublicSentiment()}
+                    disabled={!canEdit || !quotaAllowed || submittingStep || sentiment?.status === "running"}>
+                    <MessagesSquare size={14} /> {sentiment?.status === "running" ? "Generating reviews" : sentiment?.reviews.length ? "Regenerate 40 reviews" : "Generate 40 reviews"}
+                  </button>
+                </div>
+                {sentiment?.status === "failed" && <p role="alert">{sentiment.error}</p>}
+                {sentiment && <p role="status">{sentiment.reviews.length} of 40 simulated reviews</p>}
+                {sentiment?.prompts.length ? (
+                  <details className="sentiment-inputs">
+                    <summary>Text reviewed</summary>
+                    {sentiment.prompts.map((prompt, index) => (
+                      <div key={index}><strong>{prompt.label}</strong><p>{prompt.text}</p></div>
+                    ))}
+                  </details>
+                ) : null}
+                <ol className="sentiment-personas">
+                  {(currentSentiment?.personas ?? []).map((persona) => {
+                    const review = sentiment?.reviews.find((item) => item.id === persona.id);
+                    return (
+                      <li key={persona.id}>
+                        <h4>{persona.name}</h4>
+                        <p>{persona.description}</p>
+                        {review ? <blockquote>{review.opinion}</blockquote>
+                          : sentiment?.status === "running" && <small>Waiting for review</small>}
+                      </li>
+                    );
+                  })}
+                </ol>
               </div>
             )}
           </div>

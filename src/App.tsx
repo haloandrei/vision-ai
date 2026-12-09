@@ -54,6 +54,7 @@ const PIPELINE_STEP_PILLS: { id: PipelineStepId; short: string; label: string }[
   { id: "video_gen", short: "04 Replace", label: "Step 4 · Video Replacement" },
   { id: "lipsync", short: "05 Lip Sync", label: "Step 5 · Audio & Lip Sync" },
   { id: "postprocess", short: "06 Master", label: "Step 6 · Post Processing" },
+  { id: "sentiment", short: "07 Sentiment", label: "Step 7 · Public Sentiment" },
 ];
 
 function phaseToPipelineStep(phase: string): PipelineStepId {

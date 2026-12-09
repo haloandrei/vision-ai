@@ -610,6 +610,15 @@ describe("OAIFLow Drive Media Library & 5-Step InfoelAI Pipeline", () => {
       if (target.endsWith("/v1/infoel-ai/responses")) {
         expect(new Headers(init?.headers).get("Content-Type")).toBe("application/json");
         const body = JSON.parse(String(init?.body ?? "{}"));
+        if (body.instructions.includes("Simulate independent reactions")) {
+          const { content, personas } = JSON.parse(body.input);
+          expect(content).toEqual(expect.arrayContaining([
+            { label: "Saved dialogue", text: "Bună ziua.", language: "ro" },
+            { label: "Narration brief", text: "Introduce the clip" },
+            { label: "Video prompt", text: "Show the coast." }
+          ]));
+          return Response.json({ output_text: JSON.stringify(personas.map(({ id }: { id: number }) => ({ id, opinion: `Reacție ${id}.` }))) });
+        }
         expect(body).toMatchObject({ model: "tenet-qwen4-35b-a3b-v3", input: "Introduce the clip" });
         expect(body.instructions).toContain("Romanian");
         return Response.json({ output: [{ type: "message", content: [{ type: "output_text", text: "Bună ziua." }] }] });
@@ -776,6 +785,27 @@ describe("OAIFLow Drive Media Library & 5-Step InfoelAI Pipeline", () => {
         { fileId: "generated-clip", label: "Generated file" },
         { fileId: "second-clip", label: "Variant 2" }
       ]);
+      const started = await request(qApp)
+        .post("/api/v1/pipeline/runs/pipe-gpuq/sentiment")
+        .set("Cookie", "oaiflow_access_token=halo_tok")
+        .send({})
+        .expect(202);
+      expect(started.body.personas).toHaveLength(40);
+      let report = started.body.sentiment;
+      for (let attempt = 0; attempt < 20 && report.status === "running"; attempt++) {
+        const response = await request(qApp)
+          .get("/api/v1/pipeline/runs/pipe-gpuq/sentiment")
+          .set("Cookie", "oaiflow_access_token=halo_tok")
+          .expect(200);
+        report = response.body.sentiment;
+      }
+      expect(report.status).toBe("ready");
+      expect(report.reviews).toHaveLength(40);
+      expect(report.reviews[0]).toMatchObject({
+        name: "Retired veteran and local history volunteer", opinion: "Reacție 1."
+      });
+      expect(new Set(report.reviews.map((review: { id: number }) => review.id)).size).toBe(40);
+
     } finally {
       globalThis.fetch = origFetch;
       if (prevBypass === undefined) delete process.env.DEV_BYPASS_AUTH;

@@ -115,32 +115,37 @@ async function oaiflowFetch(
 
 export async function generateNarration(token: string, brief: string, language: "en" | "ro", seconds: number): Promise<string> {
   const maxWords = Math.max(4, Math.floor(seconds * 2.2));
+  const instructions = `Write spoken narration in ${language === "ro" ? "Romanian" : "English"}. Use at most ${maxWords} words for ${seconds} seconds. Return only the spoken text without labels or directions.`;
+  const text = await generateInfoelText(token, instructions, brief, 640, 110_000);
+  if (!text || text.length > 2000) {
+    throw new PipelineServiceError(502, "NARRATION_EMPTY", "Tenet Qwen4 did not return a usable script.");
+  }
+  return text;
+}
+
+export async function generateInfoelText(token: string, instructions: string, input: string, maxTokens: number, timeout: number): Promise<string> {
   const response = await oaiflowFetch("/v1/infoel-ai/responses", token, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       model: "tenet-qwen4-35b-a3b-v3",
-      instructions: `Write spoken narration in ${language === "ro" ? "Romanian" : "English"}. Use at most ${maxWords} words for ${seconds} seconds. Return only the spoken text without labels or directions.`,
-      input: brief,
+      instructions,
+      input,
       reasoning: { effort: "low" },
-      max_output_tokens: 640,
+      max_output_tokens: maxTokens,
       stream: false
     }),
-    signal: AbortSignal.timeout(110_000)
+    signal: AbortSignal.timeout(timeout)
   }).catch(() => {
-    throw new PipelineServiceError(503, "NARRATION_UNAVAILABLE", "Could not reach Tenet Qwen4. Check the InfoelAI queue and try again.");
+    throw new PipelineServiceError(503, "QWEN_UNAVAILABLE", "Could not reach Tenet Qwen4. Check the InfoelAI queue and try again.");
   });
   if (!response.ok) {
-    throw new PipelineServiceError(response.status, "NARRATION_REJECTED", "Tenet Qwen4 rejected the request. Check OAIFLow model access and quota.");
+    throw new PipelineServiceError(response.status, "QWEN_REJECTED", "Tenet Qwen4 rejected the request. Check OAIFLow model access and quota.");
   }
   const body = await response.json() as { output_text?: string; output?: { type: string; content?: { type: string; text?: string }[] }[] };
-  const text = (body.output_text || body.output?.filter(item => item.type === "message")
+  return (body.output_text || body.output?.filter(item => item.type === "message")
     .flatMap(item => item.content ?? []).filter(part => part.type === "output_text")
     .map(part => part.text ?? "").join("\n") || "").trim();
-  if (!text || text.length > 2000) {
-    throw new PipelineServiceError(502, "NARRATION_EMPTY", "Tenet Qwen4 did not return a usable script.");
-  }
-  return text;
 }
 
 export async function ensureDriveFolder(token: string, folderName: string): Promise<DriveFolder> {

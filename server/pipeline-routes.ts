@@ -9,6 +9,8 @@ import type {
   PipelineJobRecord,
   PipelineRun,
   PipelineStepId,
+  PublicSentiment,
+  SentimentPrompt,
 } from "../src/types.ts";
 import type { RequestPrincipal } from "./auth.ts";
 import { UnifiedGpuQueueManager } from "./gpu-queue.ts";
@@ -28,6 +30,7 @@ import {
   extractOaiflowToken,
   fetchInfoelSchedulerUsage,
   generateNarration,
+  generateInfoelText,
   getDriveFile,
   inferOrientation,
   isDevBypass,
@@ -40,11 +43,12 @@ import {
   uploadDriveFile,
 } from "./oaiflow-media.ts";
 import { SOTA_PIPELINE_MODELS } from "./pipeline-models.ts";
+import { reviewPersonas, sentimentPersonas } from "./public-sentiment.ts";
 import type { JsonStore } from "./store.ts";
 
 const DEFAULT_FOLDER_NAME = "Vision AI Studio";
 
-const stepEnum = z.enum(["extract", "asset_prep", "video_gen", "narration", "lipsync", "postprocess"]);
+const stepEnum = z.enum(["extract", "asset_prep", "video_gen", "narration", "lipsync", "postprocess", "sentiment"]);
 
 const createFolderSchema = z.object({
   name: z.string().trim().min(1).max(120),
@@ -88,7 +92,7 @@ const googleFlowKeySchema = z.object({
 });
 
 const executeStepSchema = z.object({
-  step: stepEnum.exclude(["narration"]),
+  step: stepEnum.exclude(["narration", "sentiment"]),
   model: z.string().trim().min(1).max(80),
   provider: z.enum(["infoelai", "google_flow"]).optional(),
   googleApiKey: z.string().trim().max(300).optional(),
@@ -115,6 +119,21 @@ const executeStepSchema = z.object({
   ttsText: z.string().trim().max(2000).optional(),
   ttsLanguage: z.enum(["en", "ro"]).optional(),
 });
+
+function pipelinePrompts(step: PipelineStepId, input: {
+  prompt?: unknown; negativePrompt?: unknown; assetRole?: unknown; ttsText?: unknown; targetLabel?: unknown; ttsLanguage?: unknown;
+}): SentimentPrompt[] {
+  const subject = step === "video_gen" ? "Video" : step === "asset_prep"
+    ? (input.assetRole === "background" ? "Background" : "Avatar") : step === "extract" ? "Extraction" : "Audio";
+  const values: [string, unknown][] = [
+    [`${subject} prompt`, input.prompt],
+    [`${subject} negative prompt`, input.negativePrompt],
+    ["Mask target", input.targetLabel],
+    ["Audio and lip-sync dialogue", input.ttsText],
+  ];
+  return values.flatMap(([label, text]) => typeof text === "string" && text.trim()
+    ? [{ label, text: text.trim() }] : []);
+}
 
 function assignJobResultToArtifacts(
   run: PipelineRun,
@@ -151,6 +170,7 @@ export function registerPipelineRoutes(
 ) {
   const { requireRoles, asyncRoute, canViewProject } = options;
   const gpuQueue = options.gpuQueue ?? new UnifiedGpuQueueManager(store);
+  const activeSentiment = new Set<string>();
   const mediaRoot = resolve(dirname(store.filePath), "pipeline-media");
   const mediaId = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,119}$/;
   const mediaTypes = new Set(["video/mp4", "video/webm", "image/png", "image/jpeg", "image/webp", "audio/wav", "audio/mpeg", "audio/mp4"]);
@@ -562,9 +582,101 @@ export function registerPipelineRoutes(
         seconds: z.number().int().min(2).max(30)
       }).parse(req.body);
       const text = await generateNarration(token, brief, language, seconds);
+      await store.update((draft) => {
+        const current = draft.pipelineRuns.find((item) => item.id === run.id);
+        if (current) current.narrationBrief = brief;
+      });
       res.json({ script: { text, language } });
     }),
   );
+
+  api.get("/pipeline/runs/:id/sentiment", asyncRoute(async (req, res) => {
+    const run = visibleRun(String(req.params.id), res.locals.principal);
+    if (!run) throw new PipelineServiceError(404, "PIPELINE_NOT_FOUND", "Pipeline run not found.");
+    const sentiment = run.sentiment?.status === "running" && !activeSentiment.has(run.id)
+      ? { ...run.sentiment, status: "failed" as const, error: "Generation stopped before it finished. Generate the reviews again." }
+      : run.sentiment;
+    res.json({ sentiment, personas: sentimentPersonas });
+  }));
+
+  api.post("/pipeline/runs/:id/sentiment", requireRoles("admin", "associate"), asyncRoute(async (req, res) => {
+    const user = res.locals.principal as RequestPrincipal;
+    const run = visibleRun(String(req.params.id), user);
+    if (!run) throw new PipelineServiceError(404, "PIPELINE_NOT_FOUND", "Pipeline run not found.");
+    if (!user.quotaAllowed) throw new PipelineServiceError(403, "QUOTA_REQUIRED", "Pipeline quota is required.");
+    const token = extractOaiflowToken(req);
+    if (!token) throw new PipelineServiceError(401, "OAIFLOW_TOKEN_REQUIRED", "Sign in via OAIFLow to generate persona reviews.");
+    if (activeSentiment.has(run.id)) throw new PipelineServiceError(409, "SENTIMENT_RUNNING", "Reviews are already generating.");
+    const { videoPrompt } = z.object({ videoPrompt: z.string().trim().max(4000).optional() }).parse(req.body ?? {});
+    const legacy = new Map(store.snapshot().gpuQueue.filter((entry) => entry.runId === run.id).map((entry) => [entry.id, entry.payload]));
+    const history = run.jobs.flatMap((job) => job.prompts ?? pipelinePrompts(job.step, legacy.get(job.id) ?? {}));
+    const prompts: SentimentPrompt[] = [];
+    if (run.narration) prompts.push({ label: "Saved dialogue", text: run.narration.text, language: run.narration.language });
+    if (run.narrationBrief) prompts.push({ label: "Narration brief", text: run.narrationBrief });
+    if (videoPrompt) prompts.push({ label: "Current video prompt", text: videoPrompt });
+    const candidates = new Map<string, SentimentPrompt[]>();
+    for (const prompt of history) {
+      const group = candidates.get(prompt.label) ?? [];
+      if (!group.some((item) => item.text === prompt.text)) group.push(prompt);
+      candidates.set(prompt.label, group);
+    }
+    const groups = [...candidates.values()];
+    while (groups.some((group) => group.length)) {
+      for (const group of groups) {
+        const prompt = group.shift();
+        if (prompt && !prompts.some((item) => item.text === prompt.text)) prompts.push(prompt);
+      }
+    }
+    if (!prompts.length) throw new PipelineServiceError(400, "SENTIMENT_INPUT_REQUIRED", "Add a video prompt or save dialogue before generating reviews.");
+
+    let remainingChars = 48_000;
+    const reviewInputs = prompts.flatMap((prompt) => {
+      if (remainingChars <= 0) return [];
+      const text = prompt.text.length > remainingChars ? `${prompt.text.slice(0, remainingChars)}…` : prompt.text;
+      remainingChars -= text.length + prompt.label.length;
+      return [{ ...prompt, text }];
+    });
+    const sentiment: PublicSentiment = { status: "running", prompts: reviewInputs, reviews: [], startedAt: new Date().toISOString() };
+    activeSentiment.add(run.id);
+    const save = async () => {
+      await store.update((draft) => {
+        const current = draft.pipelineRuns.find((item) => item.id === run.id);
+        if (!current) return;
+        current.sentiment = structuredClone(sentiment);
+        current.steps.sentiment = sentiment.status;
+        current.updatedAt = new Date().toISOString();
+      });
+    };
+    try {
+      await save();
+    } catch (error) {
+      activeSentiment.delete(run.id);
+      throw error;
+    }
+    res.status(202).json({ sentiment, personas: sentimentPersonas });
+
+    void (async () => {
+      try {
+        for (let offset = 0; offset < sentimentPersonas.length; offset += 10) {
+          const reviews = await reviewPersonas(sentiment.prompts, sentimentPersonas.slice(offset, offset + 10),
+            (instructions, input) => generateInfoelText(token, instructions, input, 1800, 210_000));
+          sentiment.reviews.push(...reviews);
+          await save();
+        }
+        sentiment.status = "ready";
+      } catch (error) {
+        sentiment.status = "failed";
+        sentiment.error = error instanceof Error ? error.message : "Persona review generation failed.";
+      } finally {
+        sentiment.finishedAt = new Date().toISOString();
+        await save();
+        activeSentiment.delete(run.id);
+      }
+    })().catch((error) => {
+      activeSentiment.delete(run.id);
+      console.error("Could not save pipeline sentiment status", error);
+    });
+  }));
 
   api.post(
     "/pipeline/runs/:id/execute",
@@ -600,6 +712,7 @@ export function registerPipelineRoutes(
       const isGoogleFlow =
         input.step === "video_gen" && (input.provider === "google_flow" || input.model.startsWith("veo-"));
 
+      const prompts = pipelinePrompts(input.step, input);
       let prompt = input.prompt;
       if (input.step === "video_gen" && existing.narration && existing.steps.narration !== "skipped") {
         if (input.model !== "minimax-h3" && !(isGoogleFlow && input.model.startsWith("veo-3.1-"))) {
@@ -670,6 +783,7 @@ export function registerPipelineRoutes(
           model: input.model,
           provider: "google_flow",
           externalOperationName: submittedVeo.operationName,
+          prompts,
           status: "running",
           createdAt: new Date().toISOString(),
         };
@@ -715,6 +829,7 @@ export function registerPipelineRoutes(
           assetRole: input.assetRole,
           status: "ready",
           fileId,
+          prompts,
           createdAt: new Date().toISOString(),
           finishedAt: new Date().toISOString(),
         };
@@ -785,6 +900,7 @@ export function registerPipelineRoutes(
         folderId: requestedFolderId,
         folderName: existing.folderName || DEFAULT_FOLDER_NAME,
         payload: schedulerPayload,
+        prompts,
         token,
         sourceFileId: resolvedSourceFileId,
         audioFileId: input.audioFileId,
