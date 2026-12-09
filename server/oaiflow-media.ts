@@ -116,6 +116,7 @@ export async function generateNarration(token: string, brief: string, language: 
   const maxWords = Math.max(4, Math.floor(seconds * 2.2));
   const response = await oaiflowFetch("/v1/infoel-ai/responses", token, {
     method: "POST",
+    headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       model: "tenet-qwen4-35b-a3b-v3",
       instructions: `Write spoken narration in ${language === "ro" ? "Romanian" : "English"}. Use at most ${maxWords} words for ${seconds} seconds. Return only the spoken text without labels or directions.`,

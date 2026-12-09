@@ -608,6 +608,7 @@ describe("OAIFLow Drive Media Library & 5-Step InfoelAI Pipeline", () => {
         return new Response(JSON.stringify({ folders: [{ id: "halo-folder", name: "Vision AI Studio", parentId: null, createdAt: "", updatedAt: "" }] }), { status: 200 });
       }
       if (target.endsWith("/v1/infoel-ai/responses")) {
+        expect(new Headers(init?.headers).get("Content-Type")).toBe("application/json");
         const body = JSON.parse(String(init?.body ?? "{}"));
         expect(body).toMatchObject({ model: "tenet-qwen4-35b-a3b-v3", input: "Introduce the clip" });
         expect(body.instructions).toContain("Romanian");
